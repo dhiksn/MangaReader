@@ -4,6 +4,76 @@ const { createNotFound, createBadGateway } = require('../utils/errors');
 
 const router = express.Router();
 
+// ─── Puppeteer image fetcher for Cloudflare-protected CDNs ───────────────────
+// Domains that require a real browser session to fetch images
+const PUPPETEER_CDN_DOMAINS = ['imgx-land.gmbr.pro', 'imgx-land.gmbr.pro'];
+
+// In-memory browser page pool — reuse one page per domain to keep cookies alive
+const _cdnPagePool = new Map(); // domain → { page, lastUsed }
+
+async function fetchImageViaBrowser(imageUrl) {
+  const { getBrowser } = require('../utils/browserClient');
+
+  const urlObj = new URL(imageUrl);
+  const domain = urlObj.hostname;
+  const poolKey = domain;
+
+  // Reuse existing page if available and not stale (< 10 min)
+  let entry = _cdnPagePool.get(poolKey);
+  if (entry && (Date.now() - entry.lastUsed) > 10 * 60 * 1000) {
+    try { await entry.page.close(); } catch (_) {}
+    _cdnPagePool.delete(poolKey);
+    entry = null;
+  }
+
+  const browser = await getBrowser();
+
+  if (!entry) {
+    // Open a fresh page and visit the CDN origin to get Cloudflare cookies
+    const page = await browser.newPage();
+    await page.setUserAgent(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+    );
+    // Visit the CDN root so CF sets clearance cookies
+    try {
+      await page.goto(`${urlObj.protocol}//${domain}/`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 20000,
+      });
+    } catch (_) {}
+    entry = { page, lastUsed: Date.now() };
+    _cdnPagePool.set(poolKey, entry);
+  }
+
+  // Fetch the image using browser's fetch (inherits all cookies)
+  const result = await entry.page.evaluate(async (url) => {
+    try {
+      const r = await fetch(url, { credentials: 'include' });
+      if (!r.ok) return { ok: false, status: r.status };
+      const ab = await r.arrayBuffer();
+      const bytes = Array.from(new Uint8Array(ab));
+      const ct = r.headers.get('content-type') || 'image/jpeg';
+      return { ok: true, bytes, contentType: ct };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  }, imageUrl);
+
+  entry.lastUsed = Date.now();
+
+  if (!result.ok) {
+    throw createBadGateway(
+      `Gagal mengambil gambar dari CDN (${result.status || result.error})`,
+      'UPSTREAM_ERROR'
+    );
+  }
+
+  return {
+    buffer: Buffer.from(result.bytes),
+    contentType: result.contentType,
+  };
+}
+
 /**
  * GET /api/proxy/image?url=https://...
  * Proxies image requests with URL validation, SSRF protection,
@@ -14,6 +84,18 @@ router.get('/image', async (req, res, next) => {
     const rawUrl = req.query.url;
     // URL validation & SSRF protection
     const targetUrl = validateTargetUrl(rawUrl);
+
+    // ── Cloudflare-protected CDN: fetch via headless browser ──────────────
+    if (PUPPETEER_CDN_DOMAINS.some(d => targetUrl.hostname.includes(d))) {
+      try {
+        const { buffer, contentType } = await fetchImageViaBrowser(targetUrl.toString());
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(buffer);
+      } catch (err) {
+        return next(err);
+      }
+    }
 
     // Auto-attach Softkomik imageToken (?id=T4Kmwztku) if missing or separated in query
     if (targetUrl.hostname.includes('komik.im') || targetUrl.hostname.includes('softkomik')) {
