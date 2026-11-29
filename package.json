@@ -27,6 +27,7 @@
     "cors": "^2.8.5",
     "dotenv": "^18.0.9",
     "express": "^4.21.2",
+    "impit": "^0.14.9",
     "puppeteer": "^25.16.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2"
