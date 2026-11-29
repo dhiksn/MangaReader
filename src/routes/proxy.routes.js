@@ -46,12 +46,6 @@ router.get('/image', async (req, res, next) => {
       ) {
         referer = 'https://11.shinigami.asia/';
       } else if (
-        targetUrl.hostname.includes('gmbr.pro') ||
-        targetUrl.hostname.includes('imgx-land') ||
-        targetUrl.hostname.includes('imgx.')
-      ) {
-        referer = 'https://link.manhwaland.land/';
-      } else if (
         targetUrl.hostname.includes('kiryuu')
       ) {
         referer = 'https://v7.kiryuu.to/';
@@ -115,26 +109,6 @@ router.get('/image', async (req, res, next) => {
       Referer: referer,
       Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
     };
-
-    // Domains that require CF clearance cookie — inject from cfSession
-    const cfProtectedDomains = [
-      'gmbr.pro', 'imgx-land', 'imgx.',
-    ];
-    const needsCfCookie = cfProtectedDomains.some(d => targetUrl.hostname.includes(d));
-    if (needsCfCookie) {
-      try {
-        const { getSession } = require('../utils/cfSession');
-        // Use the referer domain as the target for CF session
-        const sessionTarget = referer && referer.startsWith('http')
-          ? referer
-          : `${targetUrl.protocol}//${targetUrl.hostname}/`;
-        const session = await getSession(sessionTarget).catch(() => null);
-        if (session) {
-          fetchHeaders['Cookie'] = session.cookieHeader;
-          fetchHeaders['User-Agent'] = session.userAgent || fetchHeaders['User-Agent'];
-        }
-      } catch (_) {}
-    }
 
     let upstreamRes;
     try {
