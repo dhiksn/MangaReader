@@ -73,7 +73,7 @@ class ManhwalandSource extends BaseSource {
       const title = $(el).find('.bm-card__title').text().trim();
       if (!title) return;
 
-      const cover = $(el).find('img').first().attr('src')?.replace(/^http:\/\//i, 'https://') || null;
+      const cover = $(el).find('img').first().attr('src') || null;
 
       // Badges: first badge = type (manhwa/manga/manhua), second = latest chapter
       const badges = [];
@@ -240,7 +240,7 @@ class ManhwalandSource extends BaseSource {
 
     const altTitle = $('.bm-series__alt').first().text().trim() || null;
 
-    const cover = ($('.bm-series__cover img').attr('src') || null)?.replace(/^http:\/\//i, 'https://') || null;
+    const cover = $('.bm-series__cover img').attr('src') || null;
 
     // Synopsis — strip "Sinopsis" heading
     const synopsisEl = $('.bm-synopsis');
@@ -337,7 +337,7 @@ class ManhwalandSource extends BaseSource {
         const relTitle = $(card).find('.bm-card__title').text().trim();
         if (!relTitle) return;
 
-        const relCover = $(card).find('img').first().attr('src')?.trim().replace(/^http:\/\//i, 'https://') || null;
+        const relCover = $(card).find('img').first().attr('src') || null;
 
         const typeClass = $(card).find('[class*="bm-badge--manhwa"], [class*="bm-badge--manga"], [class*="bm-badge--manhua"]').first().attr('class') || '';
         let relType = null;
