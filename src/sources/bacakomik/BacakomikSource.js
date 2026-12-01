@@ -505,6 +505,7 @@ class BacakomikSource extends BaseSource {
       source: this.name,
       title: pageTitle,
       totalPages: pages.length,
+      referer: `${this.baseUrl}/`,
       pages,
     };
   }
