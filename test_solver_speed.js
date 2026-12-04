@@ -84,6 +84,17 @@ async function testJhSolver(baseUrl) {
 
       const cookieHeader = cookies.map(c => `${c.name || c.key}=${c.value}`).join('; ');
       const userAgent = d.solution?.headers?.['user-agent'] || d.solution?.headers?.['User-Agent'] || d.solution?.userAgent || '';
+
+      // Debug: print full solution structure
+      console.log('\n[JH-Solver DEBUG]');
+      console.log('  solution keys:', Object.keys(d.solution || {}));
+      console.log('  cookies count:', cookies.length);
+      console.log('  cookies names:', cookies.map(c => c.name || c.key).join(', '));
+      console.log('  headers:', JSON.stringify(d.solution?.headers));
+      console.log('  userAgent field:', d.solution?.userAgent?.substring(0, 60));
+      console.log('  cookieHeader:', cookieHeader.substring(0, 100));
+      console.log('  UA used:', userAgent.substring(0, 60) || '(empty)');
+
       const solverMs = Date.now() - start;
 
       const scrape = await fetchWithSession(cookieHeader, userAgent);
