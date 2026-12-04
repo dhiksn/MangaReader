@@ -83,15 +83,47 @@ async function testJhSolver(baseUrl) {
       if (!cf) return { ok: false, ms: Date.now() - start, error: 'no cf_clearance in solution' };
 
       const cookieHeader = cookies.map(c => `${c.name || c.key}=${c.value}`).join('; ');
-      // cf_clearance is tied to the UA used during solve — use solution.userAgent first
       const userAgent = d.solution?.userAgent ||
                         d.solution?.headers?.['user-agent'] ||
                         d.solution?.headers?.['User-Agent'] || '';
 
       const solverMs = Date.now() - start;
 
+      // Note: JH-Solver solves from their own IP, cf_clearance is IP-bound.
+      // So scraping from VPS with JH's cf_clearance will 403.
+      // Try anyway, and also try mode=source as alternative.
+      console.log('\n[JH-Solver] UA:', userAgent.substring(0, 60));
+      console.log('[JH-Solver] Cookies:', cookies.map(c => c.name||c.key).join(', '));
+
       const scrape = await fetchWithSession(cookieHeader, userAgent);
-      return { ok: scrape.hasCards, ms: Date.now() - start, solverMs, solveTime: d.solveTime, scrape };
+
+      // Also test mode=source (JH returns full HTML directly)
+      let sourceResult = null;
+      if (!scrape.hasCards) {
+        console.log('[JH-Solver] 403 with session — testing mode=source...');
+        try {
+          const srcCreate = await axios.post(`${baseUrl}/api/createTask`, {
+            url: LISTING_URL, type: 'source',
+          }, { headers: { 'Content-Type': 'application/json' }, timeout: 30000 });
+          const srcJobId = srcCreate.data.jobId;
+          if (srcJobId) {
+            const srcDeadline = Date.now() + 60000;
+            while (Date.now() < srcDeadline) {
+              await new Promise(r => setTimeout(r, 2000));
+              const srcRes = await axios.post(`${baseUrl}/api/getResult`, { jobId: srcJobId }, { timeout: 15000 });
+              const sd = srcRes.data;
+              if (sd.status === 'pending' || sd.status === 'processing' || sd.status === 'queued') continue;
+              if (sd.success && sd.solution?.token) {
+                const $ = cheerio.load(sd.solution.token);
+                sourceResult = { hasCards: $('.bs').length > 0, totalCards: $('.bs').length, firstTitle: $('.bs .tt').first().text().trim() };
+                console.log('[JH-Solver mode=source] cards:', sourceResult.totalCards, '| first:', sourceResult.firstTitle);
+              }
+              break;
+            }
+          }
+        } catch (e) { console.log('[JH-Solver mode=source] error:', e.message); }
+      }
+      return { ok: scrape.hasCards || sourceResult?.hasCards, ms: Date.now() - start, solverMs, solveTime: d.solveTime, scrape, sourceResult };
     }
     return { ok: false, ms: Date.now() - start, error: 'timeout' };
   } catch (e) {
@@ -125,6 +157,9 @@ async function runTest(name, fn) {
       console.log(`    Cover:   ${result.scrape.firstCard.cover?.substring(0, 60) || '-'}`);
     }
   }
+  if (result.sourceResult) {
+      console.log(`  mode=source: cards=${result.sourceResult.totalCards} | first="${result.sourceResult.firstTitle}"`);
+    }
   return result;
 }
 
