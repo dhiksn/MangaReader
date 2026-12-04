@@ -21,6 +21,10 @@ class HolotoonSource extends BaseSource {
     this._ageCookie = null;
     this._ageCookieExpiresAt = 0;
 
+    // Reader-Guard cookie cache
+    this._guardCookie = null;
+    this._guardExpiresAt = 0;
+
     // Reader pass token cache
     this._passToken = null;
 
@@ -135,6 +139,312 @@ class HolotoonSource extends BaseSource {
     throw new Error(`PoW challenge solve timeout for difficulty ${difficulty}`);
   }
 
+  /**
+   * Solve Holotoon's CSS DOM proof puzzle purely in Node.js (matches getComputedStyle cascade).
+   */
+  _solveDomPuzzle(puzzle) {
+    if (!puzzle || !puzzle.css || !puzzle.html) return '';
+    const $ = cheerio.load(puzzle.html);
+    const nodes = [];
+
+    function buildTree(el, parentNode, indexInParent) {
+      const tag = (el.tagName || el.name || '').toLowerCase();
+      const id = $(el).attr('id') || '';
+      const classList = ($(el).attr('class') || '').split(/\s+/).filter(Boolean);
+      const attribs = el.attribs || {};
+      const node = {
+        tag,
+        id,
+        classList,
+        attribs,
+        parent: parentNode,
+        indexInParent,
+        children: [],
+        props: {},
+      };
+      nodes.push(node);
+
+      const childEls = $(el).children().toArray();
+      childEls.forEach((ch, idx) => {
+        node.children.push(buildTree(ch, node, idx + 1));
+      });
+      return node;
+    }
+
+    $('body').children().toArray().forEach((el, idx) => buildTree(el, null, idx + 1));
+
+    const rules = [];
+    const ruleRegex = /([^{}]+)\{([^}]+)\}/g;
+    let match;
+    let order = 0;
+    while ((match = ruleRegex.exec(puzzle.css)) !== null) {
+      const selectorGroup = match[1].trim();
+      const declsRaw = match[2].trim();
+      const decls = [];
+      for (const decl of declsRaw.split(';')) {
+        const colonIdx = decl.indexOf(':');
+        if (colonIdx === -1) continue;
+        const prop = decl.slice(0, colonIdx).trim();
+        let val = decl.slice(colonIdx + 1).trim();
+        let important = false;
+        if (/!\s*important$/i.test(val)) {
+          important = true;
+          val = val.replace(/!\s*important$/i, '').trim();
+        }
+        if (prop.startsWith('--')) {
+          decls.push({ prop, val, important });
+        }
+      }
+      if (!decls.length) continue;
+
+      for (const sel of selectorGroup.split(',')) {
+        const s = sel.trim();
+        if (s) rules.push({ selector: s, decls, order: order++ });
+      }
+    }
+
+    function parseCompound(compound) {
+      const parts = [];
+      let rest = compound.trim();
+      while (rest.length > 0) {
+        if (rest.startsWith('#')) {
+          const m = rest.match(/^#([a-zA-Z0-9_-]+)/);
+          if (!m) break;
+          parts.push({ type: 'id', val: m[1], spec: [1, 0, 0] });
+          rest = rest.slice(m[0].length);
+        } else if (rest.startsWith('.')) {
+          const m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+          if (!m) break;
+          parts.push({ type: 'class', val: m[1], spec: [0, 1, 0] });
+          rest = rest.slice(m[0].length);
+        } else if (rest.startsWith(':not(')) {
+          let depth = 0;
+          let end = -1;
+          for (let i = 4; i < rest.length; i++) {
+            if (rest[i] === '(') depth++;
+            else if (rest[i] === ')') {
+              depth--;
+              if (depth === 0) { end = i; break; }
+            }
+          }
+          if (end === -1) break;
+          const innerParsed = parseCompound(rest.slice(5, end).trim());
+          parts.push({ type: 'not', inner: innerParsed, spec: innerParsed.spec });
+          rest = rest.slice(end + 1);
+        } else if (rest.startsWith(':first-child')) {
+          parts.push({ type: 'first-child', spec: [0, 1, 0] });
+          rest = rest.slice(':first-child'.length);
+        } else if (rest.startsWith(':last-child')) {
+          parts.push({ type: 'last-child', spec: [0, 1, 0] });
+          rest = rest.slice(':last-child'.length);
+        } else if (rest.startsWith(':nth-child(')) {
+          const m = rest.match(/^:nth-child\(([^)]+)\)/);
+          if (!m) break;
+          parts.push({ type: 'nth-child', arg: m[1].trim(), spec: [0, 1, 0] });
+          rest = rest.slice(m[0].length);
+        } else if (rest.startsWith('[')) {
+          const m = rest.match(/^\[([^\]]+)\]/);
+          if (!m) break;
+          parts.push({ type: 'attr', raw: m[1].trim(), spec: [0, 1, 0] });
+          rest = rest.slice(m[0].length);
+        } else if (rest.startsWith('*')) {
+          parts.push({ type: 'univ', spec: [0, 0, 0] });
+          rest = rest.slice(1);
+        } else {
+          const m = rest.match(/^([a-zA-Z0-9_-]+)/);
+          if (!m) break;
+          parts.push({ type: 'tag', val: m[1].toLowerCase(), spec: [0, 0, 1] });
+          rest = rest.slice(m[0].length);
+        }
+      }
+      const spec = [0, 0, 0];
+      for (const p of parts) {
+        spec[0] += p.spec[0];
+        spec[1] += p.spec[1];
+        spec[2] += p.spec[2];
+      }
+      return { parts, spec };
+    }
+
+    function matchCompound(node, parsedCompound) {
+      if (!node) return false;
+      for (const p of parsedCompound.parts) {
+        if (p.type === 'id') {
+          if (node.id !== p.val) return false;
+        } else if (p.type === 'class') {
+          if (!node.classList.includes(p.val)) return false;
+        } else if (p.type === 'tag') {
+          if (node.tag !== p.val) return false;
+        } else if (p.type === 'first-child') {
+          if (node.indexInParent !== 1) return false;
+        } else if (p.type === 'last-child') {
+          const sibCount = node.parent ? node.parent.children.length : 1;
+          if (node.indexInParent !== sibCount) return false;
+        } else if (p.type === 'nth-child') {
+          const arg = p.arg.toLowerCase();
+          if (arg === 'odd') {
+            if (node.indexInParent % 2 === 0) return false;
+          } else if (arg === 'even') {
+            if (node.indexInParent % 2 !== 0) return false;
+          } else if (node.indexInParent !== parseInt(arg, 10)) {
+            return false;
+          }
+        } else if (p.type === 'not') {
+          if (matchCompound(node, p.inner)) return false;
+        } else if (p.type === 'attr') {
+          const eqIdx = p.raw.indexOf('=');
+          if (eqIdx === -1) {
+            if (!(p.raw in node.attribs)) return false;
+          } else {
+            const k = p.raw.slice(0, eqIdx).trim();
+            const v = p.raw.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+            if (node.attribs[k] !== v) return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    function parseSelector(sel) {
+      const normalized = sel.replace(/\s*>\s*/g, ' > ').replace(/\s+/g, ' ').trim();
+      const tokens = normalized.split(' ');
+      const steps = [];
+      let pendingComb = null;
+      const totalSpec = [0, 0, 0];
+      for (const tok of tokens) {
+        if (tok === '>') {
+          pendingComb = '>';
+        } else {
+          const comp = parseCompound(tok);
+          totalSpec[0] += comp.spec[0];
+          totalSpec[1] += comp.spec[1];
+          totalSpec[2] += comp.spec[2];
+          steps.push({ comp, combinatorFromPrev: pendingComb });
+          pendingComb = ' ';
+        }
+      }
+      return { steps, spec: totalSpec };
+    }
+
+    function matchComplex(node, parsedSel) {
+      const steps = parsedSel.steps;
+      if (!steps.length) return false;
+      function matchAt(currNode, stepIdx) {
+        if (!currNode) return false;
+        if (!matchCompound(currNode, steps[stepIdx].comp)) return false;
+        if (stepIdx === 0) return true;
+        const comb = steps[stepIdx].combinatorFromPrev;
+        if (comb === '>') return matchAt(currNode.parent, stepIdx - 1);
+        let p = currNode.parent;
+        while (p) {
+          if (matchAt(p, stepIdx - 1)) return true;
+          p = p.parent;
+        }
+        return false;
+      }
+      return matchAt(node, steps.length - 1);
+    }
+
+    const parsedRules = rules.map((r) => ({ ...r, parsed: parseSelector(r.selector) }));
+
+    function comparePriority(a, b) {
+      if (a.important !== b.important) return a.important ? 1 : -1;
+      for (let i = 0; i < 3; i++) {
+        if (a.spec[i] !== b.spec[i]) return a.spec[i] - b.spec[i];
+      }
+      return a.order - b.order;
+    }
+
+    function resolveVarValue(val, nodeProps, visited = new Set()) {
+      let out = '';
+      let idx = 0;
+      while (idx < val.length) {
+        const varPos = val.indexOf('var(', idx);
+        if (varPos === -1) {
+          out += val.slice(idx);
+          break;
+        }
+        out += val.slice(idx, varPos);
+        let depth = 1;
+        let cur = varPos + 4;
+        while (cur < val.length && depth > 0) {
+          if (val[cur] === '(') depth++;
+          else if (val[cur] === ')') depth--;
+          cur++;
+        }
+        const inner = val.slice(varPos + 4, cur - 1);
+        const commaIdx = inner.indexOf(',');
+        const varName = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
+        const fallback = commaIdx === -1 ? undefined : inner.slice(commaIdx + 1).trim();
+
+        if (!visited.has(varName)) {
+          const nextVisited = new Set(visited);
+          nextVisited.add(varName);
+          if (nodeProps[varName] !== undefined && nodeProps[varName] !== '') {
+            out += resolveVarValue(nodeProps[varName], nodeProps, nextVisited);
+          } else if (fallback !== undefined) {
+            out += resolveVarValue(fallback, nodeProps, nextVisited);
+          }
+        }
+        idx = cur;
+      }
+      return out;
+    }
+
+    function computeNode(node) {
+      const inherited = node.parent ? { ...node.parent.props } : {};
+      const winners = {};
+      for (const rule of parsedRules) {
+        if (matchComplex(node, rule.parsed)) {
+          for (const decl of rule.decls) {
+            const cand = { val: decl.val, important: decl.important, spec: rule.parsed.spec, order: rule.order };
+            const prev = winners[decl.prop];
+            if (!prev || comparePriority(cand, prev) > 0) winners[decl.prop] = cand;
+          }
+        }
+      }
+      const rawProps = { ...inherited };
+      for (const [k, w] of Object.entries(winners)) rawProps[k] = w.val;
+      const resolved = {};
+      for (const [k, v] of Object.entries(rawProps)) resolved[k] = resolveVarValue(v, rawProps);
+      node.props = resolved;
+      for (const child of node.children) computeNode(child);
+    }
+
+    for (const node of nodes) {
+      if (!node.parent) computeNode(node);
+    }
+
+    const out = [];
+    const markAttr = `data-${puzzle.mark}`;
+    const targetProp = `--${puzzle.prop}`;
+    for (const node of nodes) {
+      if (markAttr in node.attribs) {
+        const idx = parseInt(node.attribs[markAttr], 10);
+        out[idx] = (node.props[targetProp] || '').trim();
+      }
+    }
+    return out.join('.');
+  }
+
+  _mergeCookiesFromResponse(res, existingStr) {
+    const setCookies = res?.headers?.getSetCookie ? res.headers.getSetCookie() : [];
+    if (!setCookies.length) return existingStr || null;
+    const map = new Map();
+    if (existingStr) {
+      for (const pair of existingStr.split(';')) {
+        const eq = pair.indexOf('=');
+        if (eq !== -1) map.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+      }
+    }
+    for (const raw of setCookies) {
+      const kv = raw.split(';')[0].trim();
+      const eq = kv.indexOf('=');
+      if (eq !== -1) map.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim());
+    }
+    return Array.from(map.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+
   async _ensureAgeConsent(targetUrl) {
     if (this._ageCookie && Date.now() < this._ageCookieExpiresAt) {
       return this._ageCookie;
@@ -153,6 +463,7 @@ class HolotoonSource extends BaseSource {
         },
         body: form.toString(),
         redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
       });
 
       const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
@@ -172,6 +483,7 @@ class HolotoonSource extends BaseSource {
     const auth = await this._ensureAuth();
     if (auth) cookies.push(auth);
     if (this._ageCookie) cookies.push(this._ageCookie);
+    if (this._guardCookie && Date.now() < this._guardExpiresAt) cookies.push(this._guardCookie);
     for (const c of extraCookies) {
       if (c && !cookies.includes(c)) cookies.push(c);
     }
@@ -179,7 +491,7 @@ class HolotoonSource extends BaseSource {
   }
 
   /**
-   * Fetch URL with automatic Reader-Guard PoW solver and Age-Gate handling.
+   * Fetch URL with automatic Reader-Guard PoW + CSS puzzle solver and Age-Gate handling.
    */
   async _fetchWithGuard(url, options = {}) {
     await this._ensureAgeConsent(url);
@@ -193,7 +505,16 @@ class HolotoonSource extends BaseSource {
     };
     if (cookieHeader) headers['Cookie'] = cookieHeader;
 
-    let res = await fetch(url, { headers });
+    let res;
+    try {
+      res = await fetch(url, { headers, signal: AbortSignal.timeout(25000) });
+    } catch (err) {
+      if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+        throw createBadGateway('Target website Holotoon gagal diakses (waktu tunggu habis)', 'UPSTREAM_TIMEOUT');
+      }
+      throw createBadGateway(`Target website Holotoon gagal diakses: ${err.message}`, 'UPSTREAM_ERROR');
+    }
+
     let html = await res.text();
 
     // 1. Check for Reader-Guard ("Memverifikasi browser")
@@ -204,26 +525,41 @@ class HolotoonSource extends BaseSource {
             Referer: url,
             Origin: this.baseUrl,
             'User-Agent': FIREFOX_UA,
-            Cookie: cookieHeader,
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           },
+          signal: AbortSignal.timeout(15000),
         });
+        this._guardCookie = this._mergeCookiesFromResponse(guardGet, this._guardCookie);
+        cookieHeader = await this._buildCookies();
+
         const guardData = await guardGet.json();
         if (guardData && guardData.challenge) {
           const nonce = this._solvePoWChallenge(guardData.challenge.seed, guardData.challenge.difficulty);
-          await fetch(`${this.baseUrl}/api/reader-guard/release`, {
+          const proof = guardData.puzzle ? this._solveDomPuzzle(guardData.puzzle) : undefined;
+          const bodyPayload = { challenge: guardData.challenge, nonce };
+          if (proof !== undefined) bodyPayload.proof = proof;
+
+          const guardPost = await fetch(`${this.baseUrl}/api/reader-guard/release`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Referer: url,
               Origin: this.baseUrl,
               'User-Agent': FIREFOX_UA,
-              Cookie: cookieHeader,
+              ...(cookieHeader ? { Cookie: cookieHeader } : {}),
             },
-            body: JSON.stringify({ challenge: guardData.challenge, nonce }),
+            body: JSON.stringify(bodyPayload),
+            signal: AbortSignal.timeout(15000),
           });
+          this._guardCookie = this._mergeCookiesFromResponse(guardPost, this._guardCookie);
+          if (this._guardCookie) {
+            this._guardExpiresAt = Date.now() + 30 * 60 * 1000;
+          }
+          cookieHeader = await this._buildCookies();
+          if (cookieHeader) headers['Cookie'] = cookieHeader;
         }
         // Refetch after release
-        res = await fetch(url, { headers });
+        res = await fetch(url, { headers, signal: AbortSignal.timeout(25000) });
         html = await res.text();
       } catch (err) {
         console.warn('[Holotoon ReaderGuard Solve Error]:', err.message);
@@ -232,11 +568,16 @@ class HolotoonSource extends BaseSource {
 
     // 2. Check for Age-Consent ("Konten 18+")
     if (html.includes('Konten 18+') && html.includes('/api/age-consent')) {
+      this._ageCookie = null;
       await this._ensureAgeConsent(url);
       cookieHeader = await this._buildCookies();
       if (cookieHeader) headers['Cookie'] = cookieHeader;
-      res = await fetch(url, { headers });
+      res = await fetch(url, { headers, signal: AbortSignal.timeout(25000) });
       html = await res.text();
+    }
+
+    if (res.status === 404) {
+      throw createNotFound(`Halaman tidak ditemukan di Holotoon (${url})`, 'NOT_FOUND');
     }
 
     return html;
@@ -323,9 +664,11 @@ class HolotoonSource extends BaseSource {
   /** Parse pagination — Holotoon only has next/prev, no numbered links. */
   _parsePagination($, currentPage) {
     const hasNextPage = $('a[href*="page="]:contains("Selanjutnya"), a[href*="page="]:contains("Next")').length > 0;
-    // Try to get maxPage from numbered links if any
+    // Only extract maxPage from numbered pagination links if present
     let maxPage = null;
     $('a[href*="page="]').each((_, el) => {
+      const txt = $(el).text().trim();
+      if (!/^\d+$/.test(txt)) return;
       const m = ($(el).attr('href') || '').match(/page=(\d+)/);
       if (m) {
         const n = parseInt(m[1], 10);
@@ -556,17 +899,22 @@ class HolotoonSource extends BaseSource {
     const chapters = [];
     const seenHrefs = new Set();
 
-    $(`a[href*="/read/${cleanSlug}/"]`).each((_, el) => {
+    const extractChapter = (el) => {
       const href = $(el).attr('href') || '';
       if (!href || seenHrefs.has(href)) return;
-      if ($(el).text().trim() === 'Start Reading') return; // skip start reading button
+      const rel = $(el).attr('rel') || '';
+      const tab = $(el).attr('tabindex') || '';
+      if (rel.includes('nofollow') || tab === '-1' || href.includes('honeypot')) return;
+      const fullText = $(el).text().trim();
+      if (!fullText || /^(?:Start Reading|Continue\s+Chapter)/i.test(fullText)) return;
       seenHrefs.add(href);
 
       const chLabel = $(el).find('div').first().find('span').first().text().trim() ||
                       $(el).find('span.font-semibold, span[class*=font-weight]').first().text().trim() ||
-                      $(el).text().trim().split('\n')[0].trim();
+                      fullText.split('\n')[0].trim();
       const date = $(el).find('span.min-w-0.break-words, span[class*=x2a5d3a]').last().text().trim() ||
-                   $(el).find('span[style*="tabular-nums"]').last().text().trim() || null;
+                   $(el).find('span[style*="tabular-nums"]').last().text().trim() ||
+                   $(el).find('span[class*=tabular]').last().text().trim() || null;
 
       chapters.push({
         title: chLabel,
@@ -574,24 +922,13 @@ class HolotoonSource extends BaseSource {
         endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(`${this.baseUrl}${href}`)}`,
         date: date && !/^\d+$/.test(date) ? date : null,
       });
-    });
+    };
+
+    $(`a[href*="/read/${cleanSlug}/"]`).each((_, el) => extractChapter(el));
 
     // Fallback if none found with cleanSlug
     if (chapters.length === 0) {
-      $('a[href^="/read/"]').each((_, el) => {
-        const href = $(el).attr('href') || '';
-        if (!href || seenHrefs.has(href) || $(el).text().trim() === 'Start Reading') return;
-        seenHrefs.add(href);
-
-        const chLabel = $(el).find('span.font-semibold').text().trim() || $(el).text().trim();
-        const date = $(el).find('span[class*=tabular]').last().text().trim() || null;
-        chapters.push({
-          title: chLabel,
-          slug: `${this.baseUrl}${href}`,
-          endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(`${this.baseUrl}${href}`)}`,
-          date,
-        });
-      });
+      $('a[href^="/read/"]').each((_, el) => extractChapter(el));
     }
 
     // Sort chapters by chapter number descending (newest first)
@@ -620,15 +957,44 @@ class HolotoonSource extends BaseSource {
     const rawSlug = String(slug || '').trim();
     if (!rawSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
-    const chapterUrl = rawSlug.startsWith('http') ? rawSlug
-      : `${this.baseUrl}/read/${rawSlug}/chapter-${String(chapter || '').replace(/^chapter-?/i, '')}`;
+    const cleanCh = String(chapter || '').replace(/^chapter-?/i, '').trim();
+    let chapterUrl = rawSlug.startsWith('http')
+      ? rawSlug
+      : `${this.baseUrl}/read/${rawSlug}/chapter-${cleanCh}`;
 
-    let html;
-    try {
-      html = await this._fetchWithGuard(chapterUrl, { referer: `${this.baseUrl}/` });
-    } catch (err) {
-      if (err.statusCode === 404) throw createNotFound(`Chapter tidak ditemukan di Holotoon`, 'NOT_FOUND');
-      throw err;
+    const fetchChapterHtml = async (targetUrl) => {
+      try {
+        return await this._fetchWithGuard(targetUrl, { referer: `${this.baseUrl}/` });
+      } catch (err) {
+        if (err.statusCode === 404) return null;
+        throw err;
+      }
+    };
+
+    let html = await fetchChapterHtml(chapterUrl);
+    let chapterIdMatch = html ? html.match(/data-chapter-id="([^"]+)"/) : null;
+
+    // Fallback: if direct URL 404'd or redirected to browse (e.g. hashed slug chapter-14-6380afb2), resolve via details
+    if ((!html || !chapterIdMatch) && !rawSlug.startsWith('http') && cleanCh) {
+      try {
+        const details = await this.getDetails(rawSlug);
+        const target = details.chapters.find((ch) => {
+          const slugPart = ch.slug.split('/').pop() || '';
+          const m = slugPart.match(/^chapter-([0-9.]+)(?:-|$)/i);
+          if (m && parseFloat(m[1]) === parseFloat(cleanCh)) return true;
+          const tM = ch.title.match(/Chapter\s+([0-9.]+)/i);
+          return tM && parseFloat(tM[1]) === parseFloat(cleanCh);
+        });
+        if (target && target.slug !== chapterUrl) {
+          chapterUrl = target.slug;
+          html = await fetchChapterHtml(chapterUrl);
+          chapterIdMatch = html ? html.match(/data-chapter-id="([^"]+)"/) : null;
+        }
+      } catch (_) {}
+    }
+
+    if (!html) {
+      throw createNotFound(`Chapter tidak ditemukan di Holotoon`, 'NOT_FOUND');
     }
 
     const $ = cheerio.load(html);
@@ -636,42 +1002,14 @@ class HolotoonSource extends BaseSource {
     const seenUrls = new Set();
     const SKIP_PATTERNS = ['/chapter-header/', '/chapter-footer/', '/covers/', '/reactions/', '/avatars/', '/shop/', '/site-logo/'];
 
-    // 1. Try to extract chapterId for encrypted/protected token loader
-    const chapterIdMatch = html.match(/data-chapter-id="([^"]+)"/);
+    // 1. Extract chapterId for protected token loader
     const chapterId = chapterIdMatch ? chapterIdMatch[1] : null;
 
     if (chapterId) {
       try {
-        const cookieHeader = await this._buildCookies();
-        const reqBody = { chapterId };
-        if (this._passToken) {
-          reqBody.passToken = this._passToken;
-        }
-
-        const tokReq = await fetch(`${this.baseUrl}/api/reader/page-tokens`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Referer: chapterUrl,
-            Origin: this.baseUrl,
-            'User-Agent': FIREFOX_UA,
-            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-          },
-          body: JSON.stringify(reqBody),
-        });
-
-        const tokData = await tokReq.json().catch(() => ({}));
-
-        let pageTokens = tokData.pageTokens;
-        if (tokData.passToken) {
-          this._passToken = tokData.passToken;
-        }
-
-        // If challenged with PoW:
-        if (!pageTokens && tokData.challenge) {
-          const c = tokData.challenge;
-          const nonce = this._solvePoWChallenge(c.seed, c.difficulty);
-          const tokSolve = await fetch(`${this.baseUrl}/api/reader/page-tokens`, {
+        let cookieHeader = await this._buildCookies();
+        const postPageTokens = async (bodyObj) => {
+          const res = await fetch(`${this.baseUrl}/api/reader/page-tokens`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -680,13 +1018,40 @@ class HolotoonSource extends BaseSource {
               'User-Agent': FIREFOX_UA,
               ...(cookieHeader ? { Cookie: cookieHeader } : {}),
             },
-            body: JSON.stringify({
-              chapterId,
-              challenge: c,
-              nonce,
-            }),
+            body: JSON.stringify(bodyObj),
+            signal: AbortSignal.timeout(20000),
           });
-          const solveData = await tokSolve.json().catch(() => ({}));
+          this._guardCookie = this._mergeCookiesFromResponse(res, this._guardCookie);
+          return await res.json().catch(() => ({}));
+        };
+
+        const reqBody = { chapterId };
+        if (this._passToken) {
+          reqBody.passToken = this._passToken;
+        }
+
+        let tokData = await postPageTokens(reqBody);
+
+        // If passToken was stale/rejected without returning challenge or pageTokens, retry fresh
+        if (!tokData.pageTokens && !tokData.challenge && this._passToken) {
+          this._passToken = null;
+          tokData = await postPageTokens({ chapterId });
+        }
+
+        let pageTokens = tokData.pageTokens;
+        if (tokData.passToken) {
+          this._passToken = tokData.passToken;
+        }
+
+        // If challenged with PoW + CSS DOM puzzle:
+        if (!pageTokens && tokData.challenge) {
+          const c = tokData.challenge;
+          const nonce = this._solvePoWChallenge(c.seed, c.difficulty);
+          const proof = tokData.puzzle ? this._solveDomPuzzle(tokData.puzzle) : undefined;
+          const solveBody = { chapterId, challenge: c, nonce };
+          if (proof !== undefined) solveBody.proof = proof;
+
+          const solveData = await postPageTokens(solveBody);
           if (solveData.passToken) {
             this._passToken = solveData.passToken;
           }
@@ -697,7 +1062,8 @@ class HolotoonSource extends BaseSource {
           const keys = Object.keys(pageTokens).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
           for (const k of keys) {
             const item = pageTokens[k];
-            const src = item?.url?.trim();
+            let src = item?.url?.trim();
+            if (src && src.startsWith('/')) src = `${this.baseUrl}${src}`;
             if (src && !seenUrls.has(src)) {
               seenUrls.add(src);
               pages.push({

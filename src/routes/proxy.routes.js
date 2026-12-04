@@ -32,6 +32,11 @@ router.get('/image', async (req, res, next) => {
         referer = 'https://softkomik.app/';
       } else if (targetUrl.hostname.includes('komiku')) {
         referer = 'https://komiku.org/';
+      } else if (
+        targetUrl.hostname.includes('holo.') ||
+        targetUrl.hostname.includes('holodek')
+      ) {
+        referer = 'https://holodek.run/';
       } else if (targetUrl.hostname.includes('hwago') || targetUrl.hostname.includes('imgsvr.my.id')) {
         referer = 'https://01.hwago.com/';
       } else if (
