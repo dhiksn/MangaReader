@@ -7,9 +7,34 @@
  */
 
 const axios = require('axios');
+const cheerio = require('cheerio');
 
-const TARGET = 'https://v6.luvyaa.co';
-const CF_AUTH  = process.env.CF_SOLVER_AUTH_TOKEN || 'rahasiamu';
+const TARGET      = 'https://v6.luvyaa.co';
+const LISTING_URL = 'https://v6.luvyaa.co/manga/?status=&type=&order=update';
+const CF_AUTH     = process.env.CF_SOLVER_AUTH_TOKEN || 'rahasiamu';
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+async function fetchWithSession(cookieHeader, userAgent) {
+  const res = await axios.get(LISTING_URL, {
+    headers: {
+      'User-Agent': userAgent,
+      'Cookie': cookieHeader,
+      'Referer': TARGET + '/',
+      'Accept': 'text/html,*/*',
+      'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+    },
+    timeout: 15000,
+    validateStatus: null,
+  });
+  const $ = cheerio.load(res.data);
+  const firstCard = {
+    title: $('.bs .tt').first().text().trim() || null,
+    cover: $('.bs img').first().attr('src') || null,
+    chapter: $('.bs .epxs').first().text().trim() || null,
+  };
+  return { status: res.status, hasCards: $('.bs').length > 0, firstCard, totalCards: $('.bs').length };
+}
 
 // ─── Solvers ──────────────────────────────────────────────────────────────────
 
@@ -22,7 +47,14 @@ async function testCfScraper(solverUrl) {
     const data = res.data;
     if (data.code !== 200) return { ok: false, ms: Date.now() - start, error: `code ${data.code}: ${data.message}` };
     const cf = (data.cookies || []).find(c => c.name === 'cf_clearance');
-    return { ok: !!cf, ms: Date.now() - start, hasCf: !!cf };
+    if (!cf) return { ok: false, ms: Date.now() - start, error: 'no cf_clearance' };
+
+    const cookieHeader = (data.cookies || []).map(c => `${c.name}=${c.value}`).join('; ');
+    const userAgent = data.headers?.['user-agent'] || data.headers?.['User-Agent'] || '';
+    const solverMs = Date.now() - start;
+
+    const scrape = await fetchWithSession(cookieHeader, userAgent);
+    return { ok: scrape.hasCards, ms: Date.now() - start, solverMs, scrape };
   } catch (e) {
     return { ok: false, ms: Date.now() - start, error: e.message };
   }
@@ -31,24 +63,31 @@ async function testCfScraper(solverUrl) {
 async function testJhSolver(baseUrl) {
   const start = Date.now();
   try {
-    // Step 1: createTask
     const createRes = await axios.post(`${baseUrl}/api/createTask`, {
-      url: TARGET,
-      type: 'waf-session',
+      url: TARGET, type: 'waf-session',
     }, { headers: { 'Content-Type': 'application/json' }, timeout: 30000 });
 
     const { jobId } = createRes.data;
     if (!jobId) return { ok: false, ms: Date.now() - start, error: 'no jobId: ' + JSON.stringify(createRes.data) };
 
-    // Step 2: poll
     const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 2000));
       const res = await axios.post(`${baseUrl}/api/getResult`, { jobId }, { timeout: 15000 });
       const d = res.data;
       if (d.status === 'pending' || d.status === 'processing' || d.status === 'queued') continue;
-      const cf = (d.solution?.cookies || []).find(c => (c.name || c.key) === 'cf_clearance');
-      return { ok: d.success && !!cf, ms: Date.now() - start, hasCf: !!cf, solveTime: d.solveTime };
+      if (!d.success) return { ok: false, ms: Date.now() - start, error: d.message || d.errorCode };
+
+      const cookies = d.solution?.cookies || [];
+      const cf = cookies.find(c => (c.name || c.key) === 'cf_clearance');
+      if (!cf) return { ok: false, ms: Date.now() - start, error: 'no cf_clearance in solution' };
+
+      const cookieHeader = cookies.map(c => `${c.name || c.key}=${c.value}`).join('; ');
+      const userAgent = d.solution?.headers?.['user-agent'] || d.solution?.headers?.['User-Agent'] || d.solution?.userAgent || '';
+      const solverMs = Date.now() - start;
+
+      const scrape = await fetchWithSession(cookieHeader, userAgent);
+      return { ok: scrape.hasCards, ms: Date.now() - start, solverMs, solveTime: d.solveTime, scrape };
     }
     return { ok: false, ms: Date.now() - start, error: 'timeout' };
   } catch (e) {
@@ -56,35 +95,32 @@ async function testJhSolver(baseUrl) {
   }
 }
 
-async function verifySession(cookieHeader, userAgent) {
-  try {
-    const start = Date.now();
-    const res = await axios.get(`${TARGET}/manga/?order=update`, {
-      headers: { 'User-Agent': userAgent, 'Cookie': cookieHeader, 'Referer': TARGET + '/' },
-      timeout: 10000,
-      validateStatus: null,
-    });
-    const hasContent = String(res.data).includes('class="bs"');
-    return { status: res.status, hasContent, ms: Date.now() - start };
-  } catch (e) {
-    return { status: 0, hasContent: false, ms: 0, error: e.message };
-  }
-}
-
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function runTest(name, fn) {
-  console.log(`\n${'─'.repeat(50)}`);
+  console.log(`\n${'─'.repeat(55)}`);
   console.log(`Testing: ${name}`);
-  console.log(`Target: ${TARGET}`);
-  console.log(`${'─'.repeat(50)}`);
+  console.log(`URL: ${LISTING_URL}`);
+  console.log(`${'─'.repeat(55)}`);
 
   const result = await fn();
   const status = result.ok ? '✓ OK' : '✗ FAIL';
-  console.log(`Result: ${status}`);
-  console.log(`Time: ${(result.ms / 1000).toFixed(2)}s`);
+  console.log(`Result:      ${status}`);
+  console.log(`Total time:  ${(result.ms / 1000).toFixed(2)}s`);
+  if (result.solverMs) console.log(`Solver only: ${(result.solverMs / 1000).toFixed(2)}s`);
   if (result.solveTime) console.log(`Solve time (reported): ${result.solveTime}`);
   if (result.error) console.log(`Error: ${result.error}`);
+  if (result.scrape) {
+    console.log(`\nScrape result:`);
+    console.log(`  HTTP status: ${result.scrape.status}`);
+    console.log(`  Cards found: ${result.scrape.totalCards}`);
+    if (result.scrape.firstCard?.title) {
+      console.log(`  First card:`);
+      console.log(`    Title:   ${result.scrape.firstCard.title}`);
+      console.log(`    Chapter: ${result.scrape.firstCard.chapter || '-'}`);
+      console.log(`    Cover:   ${result.scrape.firstCard.cover?.substring(0, 60) || '-'}`);
+    }
+  }
   return result;
 }
 
@@ -111,9 +147,9 @@ async function main() {
   );
 
   // ─── Summary ───────────────────────────────────────────────────────────────
-  console.log('\n' + '═'.repeat(50));
+  console.log('\n' + '═'.repeat(55));
   console.log('  SUMMARY');
-  console.log('═'.repeat(50));
+  console.log('═'.repeat(55));
   console.log(`cf-clearance-scraper: ${results.cfScraper.ok ? '✓' : '✗'} ${(results.cfScraper.ms/1000).toFixed(2)}s ${results.cfScraper.error || ''}`);
   console.log(`JH-Solver:            ${results.jhSolver.ok ? '✓' : '✗'} ${(results.jhSolver.ms/1000).toFixed(2)}s ${results.jhSolver.error || ''}`);
 
@@ -122,8 +158,7 @@ async function main() {
     const diff = Math.abs(results.cfScraper.ms - results.jhSolver.ms) / 1000;
     console.log(`\nFaster: ${faster} (by ${diff.toFixed(2)}s)`);
   }
-
-  console.log('═'.repeat(50));
+  console.log('═'.repeat(55));
 }
 
 main().then(() => process.exit(0)).catch(e => { console.error(e.message); process.exit(1); });
