@@ -134,9 +134,10 @@ async function _fetchSessionJhSolver(targetUrl) {
     const cookieHeader = cookies
       .map((c) => `${c.name || c.key}=${c.value}`)
       .join('; ');
-    const userAgent = solution.headers?.['user-agent'] ||
-                      solution.headers?.['User-Agent'] ||
-                      solution.userAgent || '';
+    // cf_clearance is tied to the UA used during solve — use solution.userAgent first
+    const userAgent = solution.userAgent ||
+                      solution.headers?.['user-agent'] ||
+                      solution.headers?.['User-Agent'] || '';
 
     return { cookieHeader, userAgent };
   }
