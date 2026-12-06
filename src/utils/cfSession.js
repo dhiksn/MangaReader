@@ -8,26 +8,24 @@
  *    POST {CF_SOLVER_URL} { url, mode: 'waf-session', authToken? }
  *    → { code: 200, cookies: [...], headers: {...} }
  *
- * 2. solver.dhiksn.my.id (remote, single-step, with server-side cache):
+ * 2. solver.dhiksn.my.id (remote, single-step):
  *    POST /api/waf-session { url }
- *    → { success: true, data: { cookies, userAgent, headers, fromCache } }
- *
- *    DELETE /api/session { url }   → invalidate server-side cache
+ *    → { success: true, data: { cookies: [...], userAgent, headers } }
  *
  * Configure via .env:
- *   CF_SOLVER_URL=http://localhost:5005/cf-clearance-scraper
- *   CF_SOLVER_URL=https://solver.dhiksn.my.id
- *   CF_SOLVER_AUTH_TOKEN=rahasiamu   (for cf-clearance-scraper only)
+ *   CF_SOLVER_URL=http://localhost:5005/cf-clearance-scraper   (cf-clearance-scraper)
+ *   CF_SOLVER_URL=https://solver.dhiksn.my.id                 (solver.dhiksn.my.id)
+ *   CF_SOLVER_AUTH_TOKEN=rahasiamu                            (for cf-clearance-scraper)
  */
-
+  
 const axios = require('axios');
 const { createBadGateway } = require('./errors');
 
 const CF_SOLVER_URL  = process.env.CF_SOLVER_URL  || 'http://localhost:5005/cf-clearance-scraper';
 const CF_SOLVER_AUTH = process.env.CF_SOLVER_AUTH_TOKEN || null;
-const SESSION_TTL_MS = 25 * 60 * 1000; // local TTL guard (solver has its own)
+const SESSION_TTL_MS = 25 * 60 * 1000; // 25 minutes
 
-const _cache    = new Map(); // local in-memory: domain → { cookieHeader, userAgent, fetchedAt }
+const _cache    = new Map();
 const _inflight = new Map();
 
 // ─── Backend detection ────────────────────────────────────────────────────────
@@ -77,7 +75,9 @@ async function _fetchSessionDhiksn(targetUrl) {
 
   let res;
   try {
-    res = await axios.post(`${baseUrl}/api/waf-session`, { url: targetUrl }, {
+    res = await axios.post(`${baseUrl}/api/waf-session`, {
+      url: targetUrl,
+    }, {
       headers: { 'Content-Type': 'application/json' },
       timeout: 120000,
     });
@@ -103,20 +103,9 @@ async function _fetchSessionDhiksn(targetUrl) {
   }
 
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-  const userAgent    = data.userAgent || data.headers?.['user-agent'] || data.headers?.['User-Agent'] || '';
-
-  return { cookieHeader, userAgent, fromCache: data.fromCache === true };
-}
-
-async function _invalidateDhiksn(targetUrl) {
-  const baseUrl = CF_SOLVER_URL.replace(/\/+$/, '');
-  try {
-    await axios.delete(`${baseUrl}/api/session`, {
-      data: { url: targetUrl },
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 10000,
-    });
-  } catch (_) { /* non-fatal */ }
+  // solver.dhiksn returns userAgent directly
+  const userAgent = data.userAgent || data.headers?.['user-agent'] || data.headers?.['User-Agent'] || '';
+  return { cookieHeader, userAgent };
 }
 
 // ─── Unified _fetchSession ────────────────────────────────────────────────────
@@ -135,9 +124,6 @@ function getSession(targetUrl, force = false) {
   const cached  = _cache.get(domain);
   const expired = !cached || (Date.now() - cached.fetchedAt) > SESSION_TTL_MS;
 
-  // If using dhiksn solver, local cache is a soft guard only —
-  // the solver has its own authoritative server-side cache.
-  // We still keep a short local TTL to avoid hammering the solver.
   if (!force && !expired) return Promise.resolve(cached);
   if (_inflight.has(domain)) return _inflight.get(domain);
 
@@ -160,11 +146,6 @@ function getSession(targetUrl, force = false) {
 function invalidateSession(targetUrl) {
   const domain = new URL(targetUrl).hostname;
   _cache.delete(domain);
-
-  // Also invalidate server-side cache on dhiksn solver
-  if (_isDhiksnSolver(CF_SOLVER_URL)) {
-    _invalidateDhiksn(targetUrl);
-  }
 }
 
 module.exports = { getSession, invalidateSession };
