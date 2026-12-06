@@ -98,7 +98,11 @@ module.exports = {
  * @param {object} [options]  Same as fetchWithHeaders options
  */
 async function getHtmlCf(url, options = {}) {
-  const { getSession, invalidateSession } = require('./cfSession');
+  const { getSession, invalidateSession, isDhiksnSolver, fetchHtmlViaDhiksn } = require('./cfSession');
+
+  if (isDhiksnSolver()) {
+    return await fetchHtmlViaDhiksn(url, options);
+  }
 
   let session = await getSession(url);
 

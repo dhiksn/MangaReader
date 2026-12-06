@@ -19,7 +19,7 @@
  */
   
 const axios = require('axios');
-const { createBadGateway } = require('./errors');
+const { createBadGateway, createNotFound } = require('./errors');
 
 const CF_SOLVER_URL  = process.env.CF_SOLVER_URL  || 'http://localhost:5005/cf-clearance-scraper';
 const CF_SOLVER_AUTH = process.env.CF_SOLVER_AUTH_TOKEN || null;
@@ -70,13 +70,14 @@ async function _fetchSessionCfScraper(targetUrl) {
 
 // ─── solver.dhiksn.my.id backend ─────────────────────────────────────────────
 
-async function _fetchSessionDhiksn(targetUrl) {
+async function _fetchSessionDhiksn(targetUrl, force = false) {
   const baseUrl = CF_SOLVER_URL.replace(/\/+$/, '');
 
   let res;
   try {
     res = await axios.post(`${baseUrl}/api/waf-session`, {
       url: targetUrl,
+      ...(force ? { force: true } : {}),
     }, {
       headers: { 'Content-Type': 'application/json' },
       timeout: 120000,
@@ -110,11 +111,60 @@ async function _fetchSessionDhiksn(targetUrl) {
 
 // ─── Unified _fetchSession ────────────────────────────────────────────────────
 
-async function _fetchSession(targetUrl) {
+async function _fetchSession(targetUrl, force = false) {
   if (_isDhiksnSolver(CF_SOLVER_URL)) {
-    return _fetchSessionDhiksn(targetUrl);
+    return _fetchSessionDhiksn(targetUrl, force);
   }
   return _fetchSessionCfScraper(targetUrl);
+}
+
+/**
+ * Fetch HTML directly via solver.dhiksn.my.id /api/fetch (CycleTLS + autoSession).
+ * Avoids Node fetch() TLS fingerprint mismatch that triggers 403 on Cloudflare.
+ */
+async function fetchHtmlViaDhiksn(targetUrl, options = {}) {
+  const baseUrl = CF_SOLVER_URL.replace(/\/+$/, '');
+  let res;
+  try {
+    res = await axios.post(`${baseUrl}/api/fetch`, {
+      url: targetUrl,
+      method: (options.method || 'GET').toLowerCase(),
+      ...(options.headers ? { headers: options.headers } : {}),
+      ...(options.body ? { body: options.body } : {}),
+      autoSession: true,
+    }, {
+      headers: { 'Content-Type': 'application/json' },
+      timeout: options.timeout || 120000,
+    });
+  } catch (err) {
+    throw createBadGateway(
+      `solver.dhiksn.my.id /api/fetch tidak dapat diakses: ${err.message}`,
+      'CF_SOLVER_UNREACHABLE'
+    );
+  }
+
+  const result = res.data;
+  if (!result?.success) {
+    throw createBadGateway(
+      `solver.dhiksn.my.id /api/fetch error: ${result?.message || result?.error || 'unknown'}`,
+      'CF_SOLVER_ERROR'
+    );
+  }
+
+  const data = result.data || result;
+  if (data.status === 404) {
+    throw createNotFound(`Data tidak ditemukan pada target website (${targetUrl})`, 'NOT_FOUND');
+  }
+  if (!data.status || data.status < 200 || data.status >= 300) {
+    const err = createBadGateway(
+      `Target website mengembalikan status error HTTP ${data.status}`,
+      'UPSTREAM_ERROR'
+    );
+    err.upstreamStatus = data.status;
+    throw err;
+  }
+
+  return data.body;
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -127,7 +177,7 @@ function getSession(targetUrl, force = false) {
   if (!force && !expired) return Promise.resolve(cached);
   if (_inflight.has(domain)) return _inflight.get(domain);
 
-  const promise = _fetchSession(targetUrl)
+  const promise = _fetchSession(targetUrl, force)
     .then((session) => {
       const entry = { ...session, fetchedAt: Date.now() };
       _cache.set(domain, entry);
@@ -148,4 +198,9 @@ function invalidateSession(targetUrl) {
   _cache.delete(domain);
 }
 
-module.exports = { getSession, invalidateSession };
+module.exports = {
+  getSession,
+  invalidateSession,
+  isDhiksnSolver: () => _isDhiksnSolver(CF_SOLVER_URL),
+  fetchHtmlViaDhiksn,
+};
