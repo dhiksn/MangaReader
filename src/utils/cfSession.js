@@ -17,7 +17,7 @@
  *   CF_SOLVER_URL=https://solver.dhiksn.my.id                 (solver.dhiksn.my.id)
  *   CF_SOLVER_AUTH_TOKEN=rahasiamu                            (for cf-clearance-scraper)
  */
-
+  
 const axios = require('axios');
 const { createBadGateway } = require('./errors');
 
