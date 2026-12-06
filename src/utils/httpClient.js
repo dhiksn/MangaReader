@@ -60,10 +60,12 @@ async function fetchWithHeaders(url, options = {}) {
     if (response.status === 404) {
       throw createNotFound(`Data tidak ditemukan pada target website (${url})`, 'NOT_FOUND');
     }
-    throw createBadGateway(
+    const err = createBadGateway(
       `Target website mengembalikan status error HTTP ${response.status}`,
       'UPSTREAM_ERROR'
     );
+    err.upstreamStatus = response.status;
+    throw err;
   }
 
   return response;
@@ -110,8 +112,8 @@ async function getHtmlCf(url, options = {}) {
   try {
     return await getHtml(url, { ...options, headers: cfHeaders });
   } catch (err) {
-    // 403 → session expired, refresh once and retry
-    if (err.statusCode === 403) {
+    // 403 / 502 → session expired or rejected, refresh once and retry
+    if (err.statusCode === 403 || err.statusCode === 502 || err.upstreamStatus === 403) {
       invalidateSession(url);
       session = await getSession(url, true);
       const retryHeaders = {
