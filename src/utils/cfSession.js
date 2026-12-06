@@ -5,43 +5,43 @@
  * Supports two solver backends:
  *
  * 1. cf-clearance-scraper (local):
- *    POST CF_SOLVER_URL { url, mode: 'waf-session' }
+ *    POST {CF_SOLVER_URL} { url, mode: 'waf-session', authToken? }
  *    → { code: 200, cookies: [...], headers: {...} }
  *
- * 2. cap.jhax0r.my.id (remote, 2-step):
- *    POST /api/createTask { url, type: 'waf-session' }
- *    → { jobId }
- *    POST /api/getResult { jobId }
- *    → { solution: { cookies: [...], headers: {...} } }
+ * 2. solver.dhiksn.my.id (remote, single-step):
+ *    POST /api/waf-session { url }
+ *    → { success: true, data: { cookies: [...], userAgent, headers } }
  *
  * Configure via .env:
  *   CF_SOLVER_URL=http://localhost:5005/cf-clearance-scraper   (cf-clearance-scraper)
- *   CF_SOLVER_URL=https://cap.jhax0r.my.id                    (JH-Solver)
+ *   CF_SOLVER_URL=https://solver.dhiksn.my.id                 (solver.dhiksn.my.id)
+ *   CF_SOLVER_AUTH_TOKEN=rahasiamu                            (for cf-clearance-scraper)
  */
 
 const axios = require('axios');
 const { createBadGateway } = require('./errors');
 
-const CF_SOLVER_URL = process.env.CF_SOLVER_URL || 'http://localhost:5005/cf-clearance-scraper';
+const CF_SOLVER_URL  = process.env.CF_SOLVER_URL  || 'http://localhost:5005/cf-clearance-scraper';
 const CF_SOLVER_AUTH = process.env.CF_SOLVER_AUTH_TOKEN || null;
-const SESSION_TTL_MS = 25 * 60 * 1000;
+const SESSION_TTL_MS = 25 * 60 * 1000; // 25 minutes
 
-const _cache = new Map();
+const _cache    = new Map();
 const _inflight = new Map();
 
 // ─── Backend detection ────────────────────────────────────────────────────────
 
-function _isJhSolver(url) {
-  return url.includes('jhx') || url.includes('jhax') || url.includes('cap.jh');
+function _isDhiksnSolver(url) {
+  return url.includes('solver.dhiksn') || url.includes('dhiksn.my.id');
 }
 
 // ─── cf-clearance-scraper backend ────────────────────────────────────────────
 
 async function _fetchSessionCfScraper(targetUrl) {
+  const body = { url: targetUrl, mode: 'waf-session' };
+  if (CF_SOLVER_AUTH) body.authToken = CF_SOLVER_AUTH;
+
   let res;
   try {
-    const body = { url: targetUrl, mode: 'waf-session' };
-    if (CF_SOLVER_AUTH) body.authToken = CF_SOLVER_AUTH;
     res = await axios.post(CF_SOLVER_URL, body, { timeout: 120000 });
   } catch (err) {
     throw createBadGateway(
@@ -64,92 +64,55 @@ async function _fetchSessionCfScraper(targetUrl) {
   }
 
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-  const userAgent = data.headers?.['user-agent'] || data.headers?.['User-Agent'] || '';
+  const userAgent    = data.headers?.['user-agent'] || data.headers?.['User-Agent'] || '';
   return { cookieHeader, userAgent };
 }
 
-// ─── JH-Solver backend (cap.jhax0r.my.id) ────────────────────────────────────
+// ─── solver.dhiksn.my.id backend ─────────────────────────────────────────────
 
-async function _fetchSessionJhSolver(targetUrl) {
+async function _fetchSessionDhiksn(targetUrl) {
   const baseUrl = CF_SOLVER_URL.replace(/\/+$/, '');
 
-  // Step 1: createTask
-  let createRes;
+  let res;
   try {
-    createRes = await axios.post(`${baseUrl}/api/createTask`, {
+    res = await axios.post(`${baseUrl}/api/waf-session`, {
       url: targetUrl,
-      type: 'waf-session',
     }, {
       headers: { 'Content-Type': 'application/json' },
-      timeout: 30000,
+      timeout: 120000,
     });
   } catch (err) {
     throw createBadGateway(
-      `JH-Solver createTask gagal: ${err.message}`,
+      `solver.dhiksn.my.id tidak dapat diakses: ${err.message}`,
       'CF_SOLVER_UNREACHABLE'
     );
   }
 
-  const { jobId } = createRes.data;
-  if (!jobId) {
+  const result = res.data;
+  if (!result.success) {
     throw createBadGateway(
-      `JH-Solver tidak mengembalikan jobId: ${JSON.stringify(createRes.data)}`,
+      `solver.dhiksn.my.id error: ${result.message || result.error || 'unknown'}`,
       'CF_SOLVER_ERROR'
     );
   }
 
-  // Step 2: poll getResult (max 120s)
-  const deadline = Date.now() + 120000;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 3000));
-
-    let resultRes;
-    try {
-      resultRes = await axios.post(`${baseUrl}/api/getResult`, { jobId }, {
-        headers: { 'Content-Type': 'application/json' },
-        timeout: 15000,
-      });
-    } catch (err) {
-      continue;
-    }
-
-    const result = resultRes.data;
-    if (result.status === 'pending' || result.status === 'processing') continue;
-
-    if (!result.success) {
-      throw createBadGateway(
-        `JH-Solver gagal: ${result.message || result.errorCode || 'unknown'}`,
-        'CF_SOLVER_ERROR'
-      );
-    }
-
-    // Extract cookies and user-agent from solution
-    const solution = result.solution || {};
-    const cookies = solution.cookies || [];
-
-    if (!Array.isArray(cookies) || !cookies.find((c) => (c.name || c.key) === 'cf_clearance')) {
-      throw createBadGateway('cf_clearance cookie tidak ada di solution JH-Solver', 'CF_SOLVER_NO_CLEARANCE');
-    }
-
-    const cookieHeader = cookies
-      .map((c) => `${c.name || c.key}=${c.value}`)
-      .join('; ');
-    // cf_clearance is tied to the UA used during solve — use solution.userAgent first
-    const userAgent = solution.userAgent ||
-                      solution.headers?.['user-agent'] ||
-                      solution.headers?.['User-Agent'] || '';
-
-    return { cookieHeader, userAgent };
+  const data    = result.data || result;
+  const cookies = data.cookies || [];
+  if (!cookies.find((c) => c.name === 'cf_clearance')) {
+    throw createBadGateway('cf_clearance cookie tidak ada di response solver', 'CF_SOLVER_NO_CLEARANCE');
   }
 
-  throw createBadGateway('JH-Solver timeout: task tidak selesai dalam 120 detik', 'CF_SOLVER_TIMEOUT');
+  const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  // solver.dhiksn returns userAgent directly
+  const userAgent = data.userAgent || data.headers?.['user-agent'] || data.headers?.['User-Agent'] || '';
+  return { cookieHeader, userAgent };
 }
 
 // ─── Unified _fetchSession ────────────────────────────────────────────────────
 
 async function _fetchSession(targetUrl) {
-  if (_isJhSolver(CF_SOLVER_URL)) {
-    return _fetchSessionJhSolver(targetUrl);
+  if (_isDhiksnSolver(CF_SOLVER_URL)) {
+    return _fetchSessionDhiksn(targetUrl);
   }
   return _fetchSessionCfScraper(targetUrl);
 }
@@ -158,7 +121,7 @@ async function _fetchSession(targetUrl) {
 
 function getSession(targetUrl, force = false) {
   const domain = new URL(targetUrl).hostname;
-  const cached = _cache.get(domain);
+  const cached  = _cache.get(domain);
   const expired = !cached || (Date.now() - cached.fetchedAt) > SESSION_TTL_MS;
 
   if (!force && !expired) return Promise.resolve(cached);
