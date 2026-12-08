@@ -1,6 +1,6 @@
 const cheerio = require('cheerio');
 const BaseSource = require('../BaseSource');
-const { getHtmlAuto } = require('../../utils/httpClient');
+const { getHtml, getHtmlCf } = require('../../utils/httpClient');
 const { createNotFound } = require('../../utils/errors');
 const { formatPagination } = require('../../utils/responseHelper');
 const staticKomikuGenres = require('./komikuGenres.json');
@@ -128,7 +128,7 @@ class KomikuSource extends BaseSource {
     await Promise.all(
       toEnrich.map(async (item) => {
         try {
-          const html = await getHtmlAuto(`${this.baseUrl}/manga/${item.slug}/`);
+          const html = await getHtmlCf(`${this.baseUrl}/manga/${item.slug}/`);
           const $ = cheerio.load(html);
           let portrait =
             $('div.ims img, section.ims img').first().attr('data-src') ||
@@ -207,7 +207,7 @@ class KomikuSource extends BaseSource {
     params.set('_', Date.now());
 
     const url = `${this.apiBaseUrl}/manga/page/${pageNum}/?${params.toString()}`;
-    const html = await getHtmlAuto(url);
+    const html = await getHtmlCf(url);
     const data = await this._processMangaList(html);
     const pagination = this._extractPagination(html, pageNum);
 
@@ -244,7 +244,7 @@ class KomikuSource extends BaseSource {
 
     const queryString = params.toString();
     const url = `${this.baseUrl}/daftar-komik/${queryString ? `?${queryString}` : ''}`;
-    const html = await getHtmlAuto(url);
+    const html = await getHtmlCf(url);
     const $ = cheerio.load(html);
 
     const data = [];
@@ -349,7 +349,7 @@ class KomikuSource extends BaseSource {
     // Cache buster to bypass LiteSpeed Cache on api.komiku.org
     params.set('_', Date.now());
 
-    const html = await getHtmlAuto(`${this.apiBaseUrl}/manga/page/${pageNum}/?${params.toString()}`);
+    const html = await getHtmlCf(`${this.apiBaseUrl}/manga/page/${pageNum}/?${params.toString()}`);
     const data = await this._processMangaList(html);
     const pagination = this._extractPagination(html, pageNum);
 
@@ -374,7 +374,7 @@ class KomikuSource extends BaseSource {
 
     let html;
     try {
-      html = await getHtmlAuto(url);
+      html = await getHtmlCf(url);
     } catch (err) {
       if (err.status === 404 || err.code === 'NOT_FOUND') {
         throw createNotFound(
@@ -426,7 +426,7 @@ class KomikuSource extends BaseSource {
       return this._cachedGenres;
     }
 
-    const html = await getHtmlAuto(`${this.baseUrl}/pustaka/`);
+    const html = await getHtmlCf(`${this.baseUrl}/pustaka/`);
     const optionsMatch = html.match(/<select[^>]+name="genre"[^>]*>([\s\S]*?)<\/select>/);
     const genres = [];
 
@@ -509,7 +509,7 @@ class KomikuSource extends BaseSource {
     params.set('_', Date.now());
 
     const url = `${this.apiBaseUrl}/manga/page/${pageNum}/?${params.toString()}`;
-    const html = await getHtmlAuto(url);
+    const html = await getHtmlCf(url);
     const data = await this._processMangaList(html);
     const pagination = this._extractPagination(html, pageNum);
 
@@ -537,7 +537,7 @@ class KomikuSource extends BaseSource {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const cleanType = String(type || '').trim().toLowerCase();
     const url = `${this.apiBaseUrl}/manga/page/${pageNum}/?tipe=${encodeURIComponent(cleanType)}`;
-    const html = await getHtmlAuto(url);
+    const html = await getHtmlCf(url);
     const data = await this._processMangaList(html);
     const pagination = this._extractPagination(html, pageNum);
 
@@ -556,7 +556,7 @@ class KomikuSource extends BaseSource {
   async getDetails(slug) {
     const cleanSlug = slug.replace(/^\/+|\/+$/g, '').split('/')[0];
     const url = `${this.baseUrl}/manga/${cleanSlug}/`;
-    const html = await getHtmlAuto(url);
+    const html = await getHtmlCf(url);
     const $ = cheerio.load(html);
 
     const rawTitle = $('h1[itemprop="name"]').text().trim() || $('h1').text().trim();
@@ -711,7 +711,7 @@ class KomikuSource extends BaseSource {
     let html = null;
     for (const u of candidates) {
       try {
-      const candidateHtml = await getHtmlAuto(u);
+      const candidateHtml = await getHtmlCf(u);
         if (candidateHtml && candidateHtml.includes('id="Baca_Komik"')) {
           html = candidateHtml;
           break;
@@ -721,7 +721,7 @@ class KomikuSource extends BaseSource {
 
     // 2. If direct URL candidate failed, fetch details to find exact chapter link
     if (!html || !html.includes('id="Baca_Komik"')) {
-      const detailHtml = await getHtmlAuto(`${this.baseUrl}/manga/${cleanSlug}/`);
+      const detailHtml = await getHtmlCf(`${this.baseUrl}/manga/${cleanSlug}/`);
       const $d = cheerio.load(detailHtml);
       let targetHref = null;
 
@@ -742,7 +742,7 @@ class KomikuSource extends BaseSource {
         const fullUrl = targetHref.startsWith('http')
           ? targetHref
           : `${this.baseUrl}${targetHref.startsWith('/') ? '' : '/'}${targetHref}`;
-        html = await getHtmlAuto(fullUrl);
+        html = await getHtmlCf(fullUrl);
       }
     }
 
