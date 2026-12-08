@@ -3,6 +3,81 @@ const { createBadGateway, createNotFound } = require('./errors');
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+// ─── WARP Proxy ───────────────────────────────────────────────────────────────
+// Cloudflare WARP in proxy mode (warp-cli mode proxy + warp-cli connect)
+// Configure via .env: WARP_PROXY_URL=socks5://127.0.0.1:40000
+let _undiciPool = null;
+function _getWarpDispatcher() {
+  const proxyUrl = process.env.WARP_PROXY_URL;
+  if (!proxyUrl) return null;
+  try {
+    if (!_undiciPool) {
+      const { ProxyAgent } = require('undici');
+      _undiciPool = new ProxyAgent(proxyUrl);
+    }
+    return _undiciPool;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Fetch HTML via Cloudflare WARP SOCKS5 proxy.
+ * Falls back to direct fetch if WARP_PROXY_URL is not set.
+ * @param {string} url
+ * @param {object} [options]
+ */
+async function getHtmlWarp(url, options = {}) {
+  const dispatcher = _getWarpDispatcher();
+  if (!dispatcher) {
+    // No WARP configured — fall back to direct
+    return getHtml(url, options);
+  }
+
+  const { createBadGateway, createNotFound } = require('./errors');
+  const timeoutMs = options.timeout || 25000;
+  const headers = {
+    'User-Agent': DEFAULT_USER_AGENT,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Cache-Control': 'no-cache',
+    Pragma: 'no-cache',
+    ...options.headers,
+  };
+
+  let response;
+  try {
+    response = await fetch(url, {
+      headers,
+      dispatcher,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      throw createBadGateway(
+        `Target website gagal diakses via WARP (timeout ${timeoutMs / 1000}s)`,
+        'UPSTREAM_TIMEOUT'
+      );
+    }
+    throw createBadGateway(
+      `Target website gagal diakses via WARP: ${err.message}`,
+      'UPSTREAM_ERROR'
+    );
+  }
+
+  if (!response.ok) {
+    if (response.status === 404) {
+      throw createNotFound(`Data tidak ditemukan (${url})`, 'NOT_FOUND');
+    }
+    throw createBadGateway(
+      `Target website mengembalikan status HTTP ${response.status}`,
+      'UPSTREAM_ERROR'
+    );
+  }
+
+  return response.text();
+}
+
 /**
  * Fetch helper with standard browser headers, request timeout, and error classification.
  */
@@ -85,6 +160,7 @@ module.exports = {
   fetchWithHeaders,
   getJson,
   getHtml,
+  getHtmlWarp,
 };
 
 // ─── CF-protected fetch ───────────────────────────────────────────────────────
