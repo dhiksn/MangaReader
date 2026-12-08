@@ -1,0 +1,6 @@
+name = "komiku-proxy"
+main = "src/worker.js"
+compatibility_date = "2024-01-01"
+
+[vars]
+# KOMIKU_SECRET = "set via dashboard or wrangler secret put KOMIKU_SECRET"
