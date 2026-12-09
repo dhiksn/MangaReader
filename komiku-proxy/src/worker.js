@@ -1,18 +1,16 @@
 /**
  * Komiku Proxy Worker
  * Relay requests from VPS through Cloudflare network to bypass Komiku WAF.
- * Deploy ke: https://workers.cloudflare.com
  *
- * Cara deploy:
- * 1. wrangler deploy  (dari folder komiku-proxy/)
- * 2. Set environment variable KOMIKU_SECRET di dashboard Cloudflare Workers
- *
- * Usage dari KomikuSource:
- * Set KOMIKU_PROXY_URL=https://komiku-proxy.<subdomain>.workers.dev di .env
+ * Path routing:
+ *   /api/*   → api.komiku.org (strip /api prefix)
+ *   /img/*   → img.komiku.org (strip /img prefix) — for chapter images
+ *   /*       → komiku.org
  */
 
-const TARGET_ORIGIN = 'https://komiku.org';
+const TARGET_ORIGIN     = 'https://komiku.org';
 const API_TARGET_ORIGIN = 'https://api.komiku.org';
+const IMG_TARGET_ORIGIN = 'https://img.komiku.org';
 
 export default {
   async fetch(request, env, ctx) {
@@ -36,13 +34,16 @@ export default {
     const url = new URL(request.url);
 
     // Determine target origin based on path prefix
-    // /api/* → api.komiku.org, everything else → komiku.org
+    // /api/* → api.komiku.org, /img/* → img.komiku.org, else → komiku.org
     let targetOrigin = TARGET_ORIGIN;
     let targetPath = url.pathname;
 
     if (url.pathname.startsWith('/api/')) {
       targetOrigin = API_TARGET_ORIGIN;
       targetPath = url.pathname.replace(/^\/api/, '') || '/';
+    } else if (url.pathname.startsWith('/img/')) {
+      targetOrigin = IMG_TARGET_ORIGIN;
+      targetPath = url.pathname.replace(/^\/img/, '') || '/';
     }
 
     const targetUrl = `${targetOrigin}${targetPath}${url.search}`;
@@ -77,18 +78,21 @@ export default {
 };
 
 function buildHeaders(targetOrigin) {
+  const isImage = targetOrigin === IMG_TARGET_ORIGIN;
   return {
     'User-Agent':
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept': isImage
+      ? 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+      : 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
     'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
     'Accept-Encoding': 'gzip, deflate, br',
-    'Referer': `${targetOrigin}/`,
+    'Referer': `${TARGET_ORIGIN}/`,
     'Cache-Control': 'no-cache',
     'Pragma': 'no-cache',
-    'Sec-Fetch-Dest': 'document',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-Dest': isImage ? 'image' : 'document',
+    'Sec-Fetch-Mode': isImage ? 'no-cors' : 'navigate',
+    'Sec-Fetch-Site': 'same-site',
     'Sec-Ch-Ua': '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
     'Sec-Ch-Ua-Mobile': '?0',
     'Sec-Ch-Ua-Platform': '"Windows"',
