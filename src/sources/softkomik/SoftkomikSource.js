@@ -137,10 +137,10 @@ class SoftkomikSource extends BaseSource {
    */
   async getLatest(page = 1, category = 'all') {
     const pageNum = parseInt(page, 10) || 1;
-    const cleanCategory = String(category || 'all').toLowerCase();
+    const cleanCategory = String(category || 'all').toLowerCase().replace(/\s+/g, '+');
 
-    if (!['all', 'normal', 'sensitive', 'nsfw'].includes(cleanCategory)) {
-      throw new Error(`Kategori '${category}' tidak valid. Pilihan yang tersedia: 'all', 'normal', 'sensitive', 'nsfw'`);
+    if (!['all', 'normal', 'sensitive', 'nsfw', 'sensitive+nsfw'].includes(cleanCategory)) {
+      throw new Error(`Kategori '${category}' tidak valid. Pilihan yang tersedia: 'all', 'normal', 'sensitive', 'nsfw', 'sensitive+nsfw'`);
     }
 
     if (cleanCategory === 'all') {
@@ -197,6 +197,69 @@ class SoftkomikSource extends BaseSource {
       return {
         source: this.name,
         category: 'all',
+        data: combined,
+        pagination: formatPagination({
+          page: pageNum,
+          maxPage,
+          hasNextPage: pageNum < maxPage,
+        }),
+        maxPage,
+        page: pageNum,
+        hasNextPage: pageNum < maxPage,
+      };
+    }
+
+    // sensitive+nsfw: gabungkan sensitive dan nsfw (requires credentials)
+    if (cleanCategory === 'sensitive+nsfw') {
+      const fetchTasks = [
+        this._fetchLatestCategory(pageNum, 'sensitive'),
+      ];
+
+      if (process.env.SOFTKOMIK_EMAIL && process.env.SOFTKOMIK_PASSWORD) {
+        fetchTasks.push(
+          this._fetchLatestCategory(pageNum, 'nsfw').catch((err) => {
+            console.warn('[Softkomik] NSFW fetch skipped or failed in category=sensitive+nsfw:', err.message);
+            return { data: [], maxPage: 1 };
+          })
+        );
+      }
+
+      const results = await Promise.all(fetchTasks);
+      const combined = [];
+      const seenSlugs = new Set();
+      let maxPage = 1;
+
+      for (const res of results) {
+        if (res.maxPage && res.maxPage > maxPage) maxPage = res.maxPage;
+        for (const item of (res.data || [])) {
+          if (!seenSlugs.has(item.slug)) {
+            seenSlugs.add(item.slug);
+            combined.push(item);
+          }
+        }
+      }
+
+      if (pageNum > 1 && (pageNum > maxPage || combined.length === 0)) {
+        throw createNotFound(
+          `Halaman ${pageNum} tidak ditemukan (maksimal halaman ${maxPage})`,
+          'NOT_FOUND'
+        );
+      }
+
+      combined.sort((a, b) => {
+        const timeA = a._rawUpdatedAt ? new Date(a._rawUpdatedAt).getTime() : 0;
+        const timeB = b._rawUpdatedAt ? new Date(b._rawUpdatedAt).getTime() : 0;
+        return timeB - timeA;
+      });
+
+      combined.forEach((item) => {
+        item.updatedAt = formatRelativeTime(item._rawUpdatedAt);
+        delete item._rawUpdatedAt;
+      });
+
+      return {
+        source: this.name,
+        category: 'sensitive+nsfw',
         data: combined,
         pagination: formatPagination({
           page: pageNum,

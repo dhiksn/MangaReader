@@ -154,8 +154,9 @@ function validatePageParam(rawPage) {
 
 function validateCategoryParam(rawCategory) {
   if (!rawCategory) return 'all';
-  const clean = String(rawCategory).toLowerCase().trim();
-  const valid = ['all', 'normal', 'sensitive', 'nsfw'];
+  // URL decode: '+' in query string becomes ' ' after parsing, normalize it back
+  const clean = String(rawCategory).toLowerCase().trim().replace(/\s+/g, '+');
+  const valid = ['all', 'normal', 'sensitive', 'nsfw', 'sensitive+nsfw'];
   if (!valid.includes(clean)) {
     throw createBadRequest(
       `Kategori '${rawCategory}' tidak valid. Pilihan yang tersedia: ${valid.join(', ')}`,
