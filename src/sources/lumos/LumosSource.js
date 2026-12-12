@@ -6,7 +6,7 @@ const { createNotFound, createBadRequest, createBadGateway } = require('../../ut
 class LumosSource extends BaseSource {
   constructor() {
     super('lumos', 'LumosKomik');
-    this.baseUrl = 'https://03.lumosgg.com';
+    this.baseUrl = 'https://01.lumosgg.top';
     this.icon = 'https://lms.imgsvr.my.id/site-icon/JIvDoypQPySSuG.webp';
 
     // Genres cache
