@@ -59,6 +59,10 @@ router.get('/image', async (req, res, next) => {
         referer = 'https://softkomik.app/';
       } else if (targetUrl.hostname.includes('komiku')) {
         referer = 'https://komiku.org/';
+      } else if (targetUrl.hostname.includes('ikiru')) {
+        referer = 'https://v1.ikiru.ws/';
+      } else if (targetUrl.hostname.includes('bacakomik')) {
+        referer = 'https://bacakomik.my/';
       } else if (
         targetUrl.hostname.includes('holo.') ||
         targetUrl.hostname.includes('holodek')

@@ -5,7 +5,7 @@ const { createNotFound, createBadRequest, createBadGateway } = require('../../ut
 class IkiruSource extends BaseSource {
   constructor() {
     super('ikiru', 'Ikiru');
-    this.baseUrl = 'https://v1.ikiru.wtf';
+    this.baseUrl = 'https://v1.ikiru.ws';
     this.apiBase = `${this.baseUrl}/api/v1`;
     this.icon = `${this.baseUrl}/favicon.ico`;
 

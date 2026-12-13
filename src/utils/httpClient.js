@@ -60,6 +60,33 @@ async function fetchWithHeaders(url, options = {}) {
     if (response.status === 404) {
       throw createNotFound(`Data tidak ditemukan pada target website (${url})`, 'NOT_FOUND');
     }
+    // 408 Request Timeout — server closed connection, retry once after short wait
+    if (response.status === 408) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const retryRes = await fetch(url, {
+          method: options.method || 'GET',
+          headers: {
+            'User-Agent': DEFAULT_USER_AGENT,
+            Accept: options.json
+              ? 'application/json, text/plain, */*'
+              : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            Pragma: 'no-cache',
+            ...options.headers,
+          },
+          body: options.body,
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'follow',
+        });
+        if (retryRes.ok) return retryRes;
+      } catch (_) {}
+      throw createBadGateway(
+        'Target website meminta ulang koneksi (408 Request Timeout) — coba lagi sebentar',
+        'UPSTREAM_TIMEOUT'
+      );
+    }
     const err = createBadGateway(
       `Target website mengembalikan status error HTTP ${response.status}`,
       'UPSTREAM_ERROR'
