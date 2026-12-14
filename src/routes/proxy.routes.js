@@ -51,24 +51,27 @@ router.get('/image', async (req, res, next) => {
       return res.send(Buffer.from(await workerRes.arrayBuffer()));
     }
 
-    if (!referer) {      if (
+    if (!referer) {
+      if (
         targetUrl.hostname.includes('komik.im') ||
         targetUrl.hostname.includes('softkomik') ||
-        targetUrl.hostname.includes('softdevices')
+        targetUrl.hostname.includes('softdevices') ||
+        targetUrl.hostname.includes('psy1.komik')
       ) {
         referer = 'https://softkomik.app/';
-      } else if (targetUrl.hostname.includes('komiku')) {
+      } else if (targetUrl.hostname.includes('komiku') || targetUrl.hostname.includes('thumbnail.komiku')) {
         referer = 'https://komiku.org/';
       } else if (targetUrl.hostname.includes('ikiru')) {
         referer = 'https://v1.ikiru.ws/';
-      } else if (targetUrl.hostname.includes('bacakomik')) {
+      } else if (targetUrl.hostname.includes('bacakomik') || targetUrl.hostname.includes('amatipolanya')) {
         referer = 'https://bacakomik.my/';
       } else if (
         targetUrl.hostname.includes('holo.') ||
-        targetUrl.hostname.includes('holodek')
+        targetUrl.hostname.includes('holodek') ||
+        targetUrl.hostname.includes('holotoon')
       ) {
         referer = 'https://holodek.run/';
-      } else if (targetUrl.hostname.includes('hwago') || targetUrl.hostname.includes('imgsvr.my.id')) {
+      } else if (targetUrl.hostname.includes('hwago') || targetUrl.hostname.includes('imgsvr.my.id') || targetUrl.hostname.includes('hwg')) {
         referer = 'https://01.hwago.com/';
       } else if (
         targetUrl.hostname.includes('desu') ||
@@ -80,10 +83,8 @@ router.get('/image', async (req, res, next) => {
         targetUrl.hostname.includes('shngm') ||
         targetUrl.hostname.includes('shinigami')
       ) {
-        referer = 'https://11.shinigami.asia/';
-      } else if (
-        targetUrl.hostname.includes('kiryuu')
-      ) {
+        referer = 'https://s1.shinigami.mx/';
+      } else if (targetUrl.hostname.includes('kiryuu')) {
         referer = 'https://v7.kiryuu.to/';
       } else if (
         targetUrl.hostname.includes('komiktap') ||
@@ -91,16 +92,17 @@ router.get('/image', async (req, res, next) => {
         targetUrl.hostname.includes('cdnasu')
       ) {
         referer = 'https://komiktap.info/';
-      } else if (
-        targetUrl.hostname.includes('westmanga')
-      ) {
+      } else if (targetUrl.hostname.includes('westmanga')) {
         referer = 'https://v1.westmanga.my/';
       } else if (
         targetUrl.hostname.includes('fajarsumatera') ||
         targetUrl.hostname.includes('linksaya') ||
-        targetUrl.hostname.includes('komikindo')
+        targetUrl.hostname.includes('komikindo.click') ||
+        targetUrl.hostname.includes('komikindo.id')
       ) {
         referer = 'https://komikindo.click/';
+      } else if (targetUrl.hostname.includes('komikindo.ch')) {
+        referer = 'https://komikindo.ch/';
       } else if (
         targetUrl.hostname.includes('eromanga') ||
         targetUrl.hostname.includes('crotpedia')
@@ -124,24 +126,62 @@ router.get('/image', async (req, res, next) => {
       ) {
         referer = 'https://04.cosmicscans.to/';
       } else if (targetUrl.hostname.includes('voratoon')) {
-        referer = `${targetUrl.protocol}//${targetUrl.hostname}/`;
+        referer = 'https://v10.voratoon.com/';
+      } else if (targetUrl.hostname.includes('luvyaa')) {
+        referer = 'https://v6.luvyaa.co/';
+      } else if (targetUrl.hostname.includes('pixhentai') || targetUrl.hostname.includes('openhentai')) {
+        referer = 'https://pixhentai.com/';
+      } else if (targetUrl.hostname.includes('hentaicrot')) {
+        referer = 'https://hentaicrot.com/';
+      } else if (targetUrl.hostname.includes('mihentai')) {
+        referer = 'https://mihentai.net/';
+      } else if (targetUrl.hostname.includes('apkomik') || targetUrl.hostname.includes('cdnap')) {
+        referer = 'https://01.apkomik.com/';
+      } else if (targetUrl.hostname.includes('lumos') || targetUrl.hostname.includes('lumosgg')) {
+        referer = 'https://03.lumosgg.com/';
+      } else if (targetUrl.hostname.includes('komikstation')) {
+        referer = 'https://komikstation.org/';
+      } else if (targetUrl.hostname.includes('sasangeyou')) {
+        referer = 'https://sasangeyou.net/';
+      } else if (targetUrl.hostname.includes('kanzenin')) {
+        referer = 'https://kanzenin.info/';
+      } else if (targetUrl.hostname.includes('mangasusuku')) {
+        referer = 'https://mangasusuku.com/';
+      } else if (targetUrl.hostname.includes('izanamiscans')) {
+        referer = 'https://izanamiscans.my.id/';
+      } else if (targetUrl.hostname.includes('cgbum')) {
+        referer = 'https://cgbum.com/';
+      } else if (targetUrl.hostname.includes('lepoytl')) {
+        referer = 'https://www.lepoytl.my.id/';
+      } else if (targetUrl.hostname.includes('yurilab')) {
+        referer = 'https://yurilab.top/';
+      } else if (targetUrl.hostname.includes('maid.my.id')) {
+        referer = 'https://www.maid.my.id/';
+      } else if (targetUrl.hostname.includes('natsu.one')) {
+        referer = 'https://natsu.one/';
+      } else if (targetUrl.hostname.includes('komikremaja')) {
+        referer = 'https://komikremaja.art/';
+      } else if (targetUrl.hostname.includes('shirodoujin')) {
+        referer = 'https://shirodoujin.com/';
+      } else if (targetUrl.hostname.includes('fanfox') || targetUrl.hostname.includes('mfcdn.net') || targetUrl.hostname.includes('mangafox')) {
+        referer = 'https://fanfox.net/';
+      } else if (targetUrl.hostname.includes('mangapill') || targetUrl.hostname.includes('mpcdn')) {
+        referer = 'https://mangapill.com/';
+      } else if (targetUrl.hostname.includes('komikapk') || targetUrl.hostname.includes('cdn-guard.com')) {
+        referer = 'https://komikapk.app/';
+      } else if (targetUrl.hostname.includes('dojing')) {
+        referer = 'https://dojing.net/';
+      } else if (targetUrl.hostname.includes('manhwaland') || targetUrl.hostname.includes('imgx-land') || targetUrl.hostname.includes('gmbr.pro')) {
+        referer = 'https://link.manhwaland.land/';
+      } else if (targetUrl.hostname.includes('sxkomik')) {
+        referer = 'https://www.sxkomik.art/';
+      } else if (targetUrl.hostname.includes('doujinku')) {
+        referer = 'https://doujinku.org/';
+      } else if (targetUrl.hostname.includes('komikmu')) {
+        referer = 'https://komikmu.top/';
       } else {
         referer = `${targetUrl.protocol}//${targetUrl.hostname}/`;
       }
-    }
-
-    // Ensure trailing slash on origin referers
-    if (
-      referer.endsWith('.app') ||
-      referer.endsWith('.org') ||
-      referer.endsWith('.id') ||
-      referer.endsWith('.xxx') ||
-      referer.endsWith('.asia') ||
-      referer.endsWith('.to') ||
-      referer.endsWith('.info') ||
-      referer.endsWith('.fit')
-    ) {
-      referer += '/';
     }
 
     const fetchHeaders = {
