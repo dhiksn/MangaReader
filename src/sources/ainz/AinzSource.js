@@ -6,7 +6,7 @@ const { formatRelativeTime } = require('../../utils/date');
 class AinzSource extends BaseSource {
   constructor() {
     super('ainz', 'AinzScans');
-    this.baseUrl = 'https://v3.ainzscans01.com';
+    this.baseUrl = 'https://v1.ainzscans.uk';
     this.apiBase = 'https://api.ainzscans01.com';
     this.icon = 'https://api.ainzscans01.com/api/uploads/site-branding/favicon-1773679687168-jsyhcr.png';
 

@@ -24,33 +24,6 @@ router.get('/image', async (req, res, next) => {
 
     let referer = req.query.referer;
 
-    // If img.komiku.org and Worker proxy configured, route through Worker to bypass WAF
-    const komikuProxy = process.env.KOMIKU_PROXY_URL;
-    if (komikuProxy && targetUrl.hostname.includes('img.komiku')) {
-      const proxyBase = komikuProxy.replace(/\/+$/, '');
-      const rewrittenUrl = `${proxyBase}/img${targetUrl.pathname}${targetUrl.search}`;
-      let workerRes;
-      try {
-        workerRes = await fetch(rewrittenUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-            'Referer': 'https://komiku.org/',
-          },
-          signal: AbortSignal.timeout(15000),
-        });
-      } catch (err) {
-        return next(createBadGateway(`Komiku Worker proxy gagal: ${err.message}`, 'UPSTREAM_ERROR'));
-      }
-      if (!workerRes.ok) {
-        return next(createBadGateway(`Komiku Worker proxy HTTP ${workerRes.status}`, 'UPSTREAM_ERROR'));
-      }
-      const ct = workerRes.headers.get('content-type') || 'image/jpeg';
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      return res.send(Buffer.from(await workerRes.arrayBuffer()));
-    }
-
     if (!referer) {
       if (
         targetUrl.hostname.includes('komik.im') ||
@@ -113,7 +86,7 @@ router.get('/image', async (req, res, next) => {
         targetUrl.hostname.includes('ainzscans') ||
         targetUrl.hostname.includes('cdnainz')
       ) {
-        referer = 'https://v3.ainzscans01.com/';
+        referer = 'ttps://v1.ainzscans.uk/';
       } else if (
         targetUrl.hostname.includes('soulscans') ||
         targetUrl.hostname.includes('dbms.my.id') ||
