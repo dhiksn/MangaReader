@@ -97,7 +97,7 @@ router.get('/image', async (req, res, next) => {
         targetUrl.hostname.includes('csmcscns') ||
         targetUrl.hostname.includes('cosmicscans')
       ) {
-        referer = 'https://04.cosmicscans.to/';
+        referer = 'https://05.cosmicscans.to/';
       } else if (targetUrl.hostname.includes('voratoon')) {
         referer = 'https://v10.voratoon.com/';
       } else if (targetUrl.hostname.includes('luvyaa')) {

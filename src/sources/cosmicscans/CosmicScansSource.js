@@ -62,7 +62,7 @@ const CURATED_GENRES = [
 class CosmicScansSource extends BaseSource {
   constructor() {
     super('cosmicscans', 'CosmicScans');
-    this.baseUrl   = 'https://04.cosmicscans.to';
+    this.baseUrl   = 'https://05.cosmicscans.to';
     this.apiBase   = 'https://cdncid.csmcscns.id/v1';
     this.icon      = 'https://cdncid.csmcscns.id/uploads/2025/09/ICON-COSMIC.png';
     this.pageSize  = 24;
@@ -571,29 +571,113 @@ class CosmicScansSource extends BaseSource {
       throw createBadGateway('Chapter ini mengarah ke link eksternal dan tidak tersedia di CosmicScans API', 'UPSTREAM_ERROR');
     }
 
-    const pageCount = rpData.pageCount || (Array.isArray(rpData.chapters) ? rpData.chapters.length : 0);
+    const fallbackPageCount = rpData.pageCount || (Array.isArray(rpData.chapters) ? rpData.chapters.length : 0);
     let imgUrls = [];
 
-    // 1. Primary: Mint signed /v1/manga/img/r/... URLs via /v1/manga/img/session
-    if (pageCount > 0) {
+    // 1. Primary: Mint signed /v1/manga/img/r/... URLs via /v1/manga/img/session (ECDH sealed + v1/v2/v3)
+    if (rpData.hasPages || fallbackPageCount > 0) {
       try {
+        const subtle = crypto.webcrypto.subtle;
+        const [ecdhPair, ecdsaPair] = await Promise.all([
+          subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']),
+          subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']),
+        ]);
+        const [rawPub, spkiDev] = await Promise.all([
+          subtle.exportKey('raw', ecdhPair.publicKey),
+          subtle.exportKey('spki', ecdsaPair.publicKey),
+        ]);
+        const pub = this._toBase64Url(new Uint8Array(rawPub));
+        const dev = this._toBase64Url(new Uint8Array(spkiDev));
+
         const sess = await this._fetchApi('/manga/img/session', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ turnstile_token: 'dev-bypass', chapter_slug: chapterSlug }),
+          body: JSON.stringify({ turnstile_token: 'dev-bypass', chapter_slug: chapterSlug, pub, dev }),
         });
 
-        const sessionId = sess?.data?.sessionId;
-        const axisKeys = sess?.data?.axisKeys;
-        if (sessionId && Array.isArray(axisKeys) && axisKeys.length >= 2) {
+        const sessData = sess?.data || {};
+        const sessionId = sessData.sessionId;
+        let axisKeys = sessData.axisKeys;
+        let sealedPageCount = null;
+
+        if (sessData.sealed && sessionId) {
+          const fromB64Url = (s) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+          const srvPub = await subtle.importKey('raw', fromB64Url(sessData.sealed.pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+          const sharedBits = await subtle.deriveBits({ name: 'ECDH', public: srvPub }, ecdhPair.privateKey, 256);
+          const hkdfKey = await subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+          const enc = new TextEncoder();
+          const aesKey = await subtle.deriveKey(
+            { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(sessionId), info: enc.encode('cosmic-img-axis') },
+            hkdfKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['decrypt']
+          );
+          const plainBuf = await subtle.decrypt(
+            { name: 'AES-GCM', iv: fromB64Url(sessData.sealed.iv), additionalData: enc.encode(sessionId) },
+            aesKey,
+            fromB64Url(sessData.sealed.ct)
+          );
+          const sBytes = new Uint8Array(plainBuf);
+          if (sBytes.length === 64 || sBytes.length === 66) {
+            axisKeys = [
+              Buffer.from(sBytes.subarray(0, 32)).toString('hex'),
+              Buffer.from(sBytes.subarray(32, 64)).toString('hex'),
+            ];
+            if (sBytes.length === 66) {
+              sealedPageCount = (sBytes[64] << 8) | sBytes[65];
+            }
+          }
+        }
+
+        const pageCount = sealedPageCount || fallbackPageCount;
+        if (sessionId && Array.isArray(axisKeys) && axisKeys.length >= 2 && pageCount > 0) {
           const key0 = Buffer.from(axisKeys[0], 'hex');
           const key1 = Buffer.from(axisKeys[1], 'hex');
+          const v = sessData.v ?? 1;
+
+          // v >= 2: compute trap indices to skip
+          let trapIndices = [];
+          if (v >= 2 && pageCount >= 3) {
+            const trapHmac = crypto.createHmac('sha256', key0).update('trap').digest();
+            const count = 1 + (trapHmac[0] % 2);
+            const set = new Set();
+            for (let k = 0; k < count; k++) {
+              set.add(1 + (((trapHmac[1 + 2 * k] << 8) | trapHmac[2 + 2 * k]) % (pageCount - 1)));
+            }
+            trapIndices = [...set].sort((a, b) => a - b);
+          }
+
+          // v === 3: compute shuffle permutation inverse
+          let invPerm = null;
+          if (v === 3) {
+            const stream = [];
+            for (let blk = 0; stream.length < 2 * pageCount; blk++) {
+              stream.push(...crypto.createHmac('sha256', key0).update(`shuf|${blk}`).digest());
+            }
+            const perm = Array.from({ length: pageCount }, (_, idx) => idx);
+            for (let i = pageCount - 1; i > 0; i--) {
+              const j = ((stream[2 * i] << 8) | stream[2 * i + 1]) % (i + 1);
+              [perm[i], perm[j]] = [perm[j], perm[i]];
+            }
+            invPerm = [];
+            perm.forEach((p, idx) => { invPerm[p] = idx; });
+          }
+
           const now = Date.now();
           for (let i = 0; i < pageCount; i++) {
-            const payload = Buffer.from(`${chapterSlug}:${i}:${now}`, 'utf8');
+            let realIdx = invPerm ? invPerm[i] : i;
+            for (const tIdx of trapIndices) {
+              if (tIdx <= realIdx) realIdx++;
+            }
+            const payload = Buffer.from(`${chapterSlug}:${realIdx}:${now}`, 'utf8');
             const masked = this._xorBytes(payload, key1);
             const sig = crypto.createHmac('sha256', key0).update(masked).digest();
-            const token = `${sessionId}.${this._toBase64Url(sig)}.${this._toBase64Url(masked)}`;
+            let token = `${sessionId}.${this._toBase64Url(sig)}.${this._toBase64Url(masked)}`;
+            if (v === 3) {
+              const ecdsaSig = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, ecdsaPair.privateKey, masked);
+              token += `.${this._toBase64Url(new Uint8Array(ecdsaSig))}`;
+            }
             imgUrls.push(`${this.apiBase}/manga/img/r/${token}`);
           }
         }
