@@ -108,10 +108,70 @@ async function getHtml(url, options = {}) {
   return await res.text();
 }
 
+let _gotScrapingPromise = null;
+async function _getGotScraping() {
+  if (!_gotScrapingPromise) {
+    _gotScrapingPromise = import('got-scraping').then((m) => m.gotScraping);
+  }
+  return _gotScrapingPromise;
+}
+
+/**
+ * Fetch HTML using got-scraping (spoofs browser TLS fingerprint & HTTP/2 headers).
+ * Helpful for sites that block or tarpit Node's default undici fetch TLS fingerprint.
+ */
+async function getHtmlScraping(url, options = {}) {
+  const gotScraping = await _getGotScraping();
+  const timeoutMs = options.timeout || 25000;
+
+  let res;
+  try {
+    res = await gotScraping({
+      url,
+      method: options.method || 'GET',
+      headers: options.headers,
+      body: options.body,
+      timeout: { request: timeoutMs },
+      retry: { limit: 1 },
+      throwHttpErrors: false,
+      headerGeneratorOptions: {
+        browsers: [{ name: 'chrome', minVersion: 120 }],
+        operatingSystems: ['windows', 'linux'],
+      },
+    });
+  } catch (err) {
+    if (err.name === 'TimeoutError' || err.code === 'ETIMEDOUT') {
+      throw createBadGateway(
+        `Target website gagal diakses (waktu tunggu habis setelah ${timeoutMs / 1000}s)`,
+        'UPSTREAM_TIMEOUT'
+      );
+    }
+    throw createBadGateway(
+      `Target website gagal diakses: ${err?.message || 'Koneksi terputus'}`,
+      'UPSTREAM_ERROR'
+    );
+  }
+
+  if (res.statusCode === 404) {
+    throw createNotFound(`Data tidak ditemukan pada target website (${url})`, 'NOT_FOUND');
+  }
+  if (res.statusCode >= 400) {
+    const err = createBadGateway(
+      `Target website mengembalikan status error HTTP ${res.statusCode}`,
+      'UPSTREAM_ERROR'
+    );
+    err.upstreamStatus = res.statusCode;
+    throw err;
+  }
+
+  return res.body;
+}
+
 module.exports = {
   fetchWithHeaders,
   getJson,
   getHtml,
+  getHtmlScraping,
 };
 
 // ─── CF-protected fetch ───────────────────────────────────────────────────────

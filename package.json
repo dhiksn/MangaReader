@@ -27,6 +27,7 @@
     "cors": "^2.8.5",
     "dotenv": "^18.0.9",
     "express": "^4.21.2",
+    "got-scraping": "^4.2.2",
     "multer": "^2.5.0",
     "puppeteer": "^25.16.0",
     "puppeteer-extra": "^3.3.6",

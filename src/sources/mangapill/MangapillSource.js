@@ -1,6 +1,6 @@
 const cheerio = require('cheerio');
 const BaseSource = require('../BaseSource');
-const { getHtml } = require('../../utils/httpClient');
+const { getHtmlScraping } = require('../../utils/httpClient');
 const { createNotFound, createBadRequest, createBadGateway } = require('../../utils/errors');
 
 const PAGE_SIZE = 25;
@@ -120,7 +120,7 @@ class MangapillSource extends BaseSource {
     if (pageNum > 1) {
       throw createNotFound("Sumber 'mangapill' /latest hanya tersedia di halaman 1 (120 item)", 'NOT_FOUND');
     }
-    const html = await getHtml(`${this.baseUrl}/chapters`, { headers: this._headers() });
+    const html = await getHtmlScraping(`${this.baseUrl}/chapters`, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseChapterGrid($);
     return { source: this.name, page: 1, maxPage: 1, hasNextPage: false, data };
@@ -130,7 +130,7 @@ class MangapillSource extends BaseSource {
     // /mangas/new — recently added manga
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const url = pageNum === 1 ? `${this.baseUrl}/mangas/new` : `${this.baseUrl}/mangas/new?page=${pageNum}`;
-    const html = await getHtml(url, { headers: this._headers() });
+    const html = await getHtmlScraping(url, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseMangaGrid($, url);
     const hasNextPage = data.length >= PAGE_SIZE;
@@ -142,7 +142,7 @@ class MangapillSource extends BaseSource {
     const q = encodeURIComponent(String(query || '').trim());
     const pageParam = pageNum > 1 ? `&page=${pageNum}` : '';
     const url = `${this.baseUrl}/search?q=${q}${pageParam}`;
-    const html = await getHtml(url, { headers: this._headers() });
+    const html = await getHtmlScraping(url, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseMangaGrid($, url);
     const hasNextPage = data.length >= PAGE_SIZE;
@@ -151,7 +151,7 @@ class MangapillSource extends BaseSource {
 
   async getGenres() {
     if (this._cachedGenres && Date.now() < this._cachedGenresExpiresAt) return this._cachedGenres;
-    const html = await getHtml(`${this.baseUrl}/search`, { headers: this._headers() });
+    const html = await getHtmlScraping(`${this.baseUrl}/search`, { headers: this._headers() });
     const $ = cheerio.load(html);
     const genres = [];
     const seen = new Set();
@@ -177,7 +177,7 @@ class MangapillSource extends BaseSource {
     if (!cleanType) throw createBadRequest("Parameter 'type' wajib diisi", 'INVALID_PARAMETER');
     const pageParam = pageNum > 1 ? `&page=${pageNum}` : '';
     const url = `${this.baseUrl}/search?type=${encodeURIComponent(cleanType)}${pageParam}`;
-    const html = await getHtml(url, { headers: this._headers() });
+    const html = await getHtmlScraping(url, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseMangaGrid($, url);
     const hasNextPage = data.length >= PAGE_SIZE;
@@ -192,7 +192,7 @@ class MangapillSource extends BaseSource {
     const genreParams = genreList.map(g => `genre=${encodeURIComponent(g)}`).join('&');
     const pageParam = pageNum > 1 ? `&page=${pageNum}` : '';
     const url = `${this.baseUrl}/search?${genreParams}${pageParam}`;
-    const html = await getHtml(url, { headers: this._headers() });
+    const html = await getHtmlScraping(url, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseMangaGrid($, url);
     const hasNextPage = data.length >= PAGE_SIZE;
@@ -207,7 +207,7 @@ class MangapillSource extends BaseSource {
     let url = `${this.baseUrl}/manga/${cleanSlug}`;
     let html;
     try {
-      html = await getHtml(url, { headers: this._headers() });
+      html = await getHtmlScraping(url, { headers: this._headers() });
     } catch (err) {
       if (err.statusCode === 404 && !cleanSlug.includes('/')) {
         // Auto-resolve short slug (e.g. "b-gata-h-kei") to "440/b-gata-h-kei" via search
@@ -220,7 +220,7 @@ class MangapillSource extends BaseSource {
           if (match?.slug) {
             cleanSlug = match.slug;
             url = `${this.baseUrl}/manga/${cleanSlug}`;
-            html = await getHtml(url, { headers: this._headers() });
+            html = await getHtmlScraping(url, { headers: this._headers() });
           }
         } catch (_) {}
       }
@@ -332,7 +332,7 @@ class MangapillSource extends BaseSource {
 
     let html;
     try {
-      html = await getHtml(chapterUrl, { headers: this._headers() });
+      html = await getHtmlScraping(chapterUrl, { headers: this._headers() });
     } catch (err) {
       if (err.statusCode === 404) throw createNotFound('Chapter tidak ditemukan di MangaPill', 'NOT_FOUND');
       throw err;
