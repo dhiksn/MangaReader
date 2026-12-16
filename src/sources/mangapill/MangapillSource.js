@@ -204,30 +204,30 @@ class MangapillSource extends BaseSource {
     let cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '').replace(/~/g, '/');
     if (!cleanSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
-    let url = `${this.baseUrl}/manga/${cleanSlug}`;
+    // MangaPill URLs require "{id}/{slug}". Short slugs without "/" return HTTP 500 on /manga/{slug},
+    // so resolve via search first.
+    if (!cleanSlug.includes('/')) {
+      try {
+        const searchRes = await this.search(cleanSlug.replace(/-/g, ' '), 1);
+        const match = (searchRes.data || []).find((item) => {
+          const itemSlug = String(item.slug || '').toLowerCase();
+          return itemSlug === cleanSlug.toLowerCase() || itemSlug.endsWith(`/${cleanSlug.toLowerCase()}`);
+        }) || searchRes.data?.[0];
+        if (match?.slug) {
+          cleanSlug = match.slug;
+        }
+      } catch (_) {}
+    }
+
+    const url = `${this.baseUrl}/manga/${cleanSlug}`;
     let html;
     try {
       html = await getHtml(url, { headers: this._headers() });
     } catch (err) {
-      if (err.statusCode === 404 && !cleanSlug.includes('/')) {
-        // Auto-resolve short slug (e.g. "b-gata-h-kei") to "440/b-gata-h-kei" via search
-        try {
-          const searchRes = await this.search(cleanSlug.replace(/-/g, ' '), 1);
-          const match = (searchRes.data || []).find((item) => {
-            const itemSlug = String(item.slug || '').toLowerCase();
-            return itemSlug === cleanSlug.toLowerCase() || itemSlug.endsWith(`/${cleanSlug.toLowerCase()}`);
-          }) || searchRes.data?.[0];
-          if (match?.slug) {
-            cleanSlug = match.slug;
-            url = `${this.baseUrl}/manga/${cleanSlug}`;
-            html = await getHtml(url, { headers: this._headers() });
-          }
-        } catch (_) {}
+      if (err.statusCode === 404 || !cleanSlug.includes('/')) {
+        throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di MangaPill`, 'NOT_FOUND');
       }
-      if (!html) {
-        if (err.statusCode === 404) throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di MangaPill`, 'NOT_FOUND');
-        throw err;
-      }
+      throw err;
     }
 
     const $ = cheerio.load(html);
