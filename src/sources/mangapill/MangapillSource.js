@@ -185,6 +185,7 @@ class MangapillSource extends BaseSource {
   }
   async getByGenre(genre, page = 1) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const cleanGenre = String(genre || '').trim();
     if (!cleanGenre) throw createBadRequest("Parameter 'genre' wajib diisi", 'INVALID_PARAMETER');
     // Support comma-separated multi-genre
     const genreList = cleanGenre.split(',').map(g => g.trim()).filter(Boolean);
@@ -200,16 +201,33 @@ class MangapillSource extends BaseSource {
 
   async getDetails(slug) {
     // Support ~ as / separator (used in detailUrl to avoid slug validation issues)
-    const cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '').replace(/~/g, '/');
+    let cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '').replace(/~/g, '/');
     if (!cleanSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
-    const url = `${this.baseUrl}/manga/${cleanSlug}`;
+    let url = `${this.baseUrl}/manga/${cleanSlug}`;
     let html;
     try {
       html = await getHtml(url, { headers: this._headers() });
     } catch (err) {
-      if (err.statusCode === 404) throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di MangaPill`, 'NOT_FOUND');
-      throw err;
+      if (err.statusCode === 404 && !cleanSlug.includes('/')) {
+        // Auto-resolve short slug (e.g. "b-gata-h-kei") to "440/b-gata-h-kei" via search
+        try {
+          const searchRes = await this.search(cleanSlug.replace(/-/g, ' '), 1);
+          const match = (searchRes.data || []).find((item) => {
+            const itemSlug = String(item.slug || '').toLowerCase();
+            return itemSlug === cleanSlug.toLowerCase() || itemSlug.endsWith(`/${cleanSlug.toLowerCase()}`);
+          }) || searchRes.data?.[0];
+          if (match?.slug) {
+            cleanSlug = match.slug;
+            url = `${this.baseUrl}/manga/${cleanSlug}`;
+            html = await getHtml(url, { headers: this._headers() });
+          }
+        } catch (_) {}
+      }
+      if (!html) {
+        if (err.statusCode === 404) throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di MangaPill`, 'NOT_FOUND');
+        throw err;
+      }
     }
 
     const $ = cheerio.load(html);
@@ -253,6 +271,7 @@ class MangapillSource extends BaseSource {
     });
 
     // Chapters — links to /chapters/
+    const encodedSlug = encodeURIComponent(cleanSlug.replace(/\//g, '~'));
     const chapters = [];
     const seenCh = new Set();
     $('a[href*="/chapters/"]').each((_, el) => {
@@ -260,10 +279,12 @@ class MangapillSource extends BaseSource {
       if (!href || seenCh.has(href)) return;
       seenCh.add(href);
       const chTitle = $(el).text().trim() || href.split('/').pop();
+      const chNumMatch = chTitle.match(/Chapter\s+([0-9.]+)/i) || href.match(/chapter-([0-9.]+)/i);
+      const chParam = chNumMatch ? chNumMatch[1] : href.split('/').pop();
       chapters.push({
         title: chTitle,
         slug: href,
-        endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(this.baseUrl + href)}`,
+        endpoint: `/api/sources/${this.name}/chapter/${encodedSlug}/${encodeURIComponent(chParam)}`,
       });
     });
 
@@ -286,16 +307,21 @@ class MangapillSource extends BaseSource {
     const rawSlug = String(slug || '').trim();
     if (!rawSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
+    const rawChapter = String(chapter || '').trim();
     let chapterUrl;
     if (rawSlug.startsWith('http')) {
       chapterUrl = rawSlug;
+    } else if (rawChapter.startsWith('http')) {
+      chapterUrl = rawChapter;
+    } else if (rawChapter.startsWith('/chapters/')) {
+      chapterUrl = `${this.baseUrl}${rawChapter}`;
     } else {
       // Build from manga slug + chapter number
-      // Need to find chapter from detail page
-      const chNum = String(chapter || '').replace(/^chapter-?/i, '').trim();
+      const chNum = rawChapter.replace(/^chapter-?/i, '').trim();
       try {
         const details = await this.getDetails(rawSlug);
         const target = details.chapters.find((ch) => {
+          if (ch.slug === rawChapter || ch.slug.endsWith(`/${rawChapter}`)) return true;
           const m = ch.title.match(/Chapter\s+([0-9.]+)/i) || ch.slug.match(/chapter-([0-9.]+)/i);
           return m && parseFloat(m[1]) === parseFloat(chNum);
         });
