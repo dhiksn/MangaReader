@@ -809,14 +809,14 @@ class SoftkomikSource extends BaseSource {
 
   /**
    * Fetch recommended / similar comics from Softkomik.
-   * Scrapes from official endpoint api.softkomik.org/komik/rekomendasi
+   * Scrapes from official endpoint v2.softkomik.org/komik/rekomendasi
    * and ranks them by genre and type match.
    * @private
    */
   async _getRecommendations(currentSlug, currentType, currentGenres = []) {
     try {
       if (!this._cachedRecommendations || Date.now() >= this._cachedRecommendationsExpiresAt) {
-        const items = await getJson('https://api.softkomik.org/komik/rekomendasi', {
+        const items = await getJson('https://v2.softkomik.org/komik/rekomendasi', {
           headers: {
             Origin: 'https://softkomik.app',
             Referer: 'https://softkomik.app/',
