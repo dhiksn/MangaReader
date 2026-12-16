@@ -758,22 +758,31 @@ class SoftkomikSource extends BaseSource {
 
     const rawChapters = chapterData?.chapter || [];
     const chapterMap = new Map();
-    const chapters = rawChapters.map((ch) => {
+    const seenChapters = new Set();
+    const chapters = [];
+
+    for (const ch of rawChapters) {
       const rawCh = ch.chapter || '';
+      if (!rawCh) continue;
       const displayNum = rawCh.replace(/^0+(?=\d)/, '');
       const cleanCh = displayNum || rawCh;
 
-      chapterMap.set(cleanCh, rawCh);
-      chapterMap.set(rawCh, rawCh);
-      chapterMap.set(`chapter-${cleanCh}`, rawCh);
-      chapterMap.set(`chapter-${rawCh}`, rawCh);
+      if (!chapterMap.has(cleanCh)) {
+        chapterMap.set(cleanCh, rawCh);
+        chapterMap.set(rawCh, rawCh);
+        chapterMap.set(`chapter-${cleanCh}`, rawCh);
+        chapterMap.set(`chapter-${rawCh}`, rawCh);
+      }
 
-      return {
+      if (seenChapters.has(cleanCh)) continue;
+      seenChapters.add(cleanCh);
+
+      chapters.push({
         chapter: cleanCh,
         title: `Chapter ${cleanCh}`,
         slug: `${cleanSlug}/${cleanCh}`,
-      };
-    });
+      });
+    }
 
     this._chapterCache.set(cleanSlug, chapterMap);
 
