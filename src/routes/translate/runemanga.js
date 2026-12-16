@@ -2,7 +2,7 @@ const { Router } = require("express");
 const multer     = require("multer");
 const path       = require("node:path");
 const fs         = require("node:fs");
-const { translateImage, setToken, getToken } = require("../../services/runemanga");
+const { translateImage, setToken, getToken, getValidToken, decodePayload, refreshTokenFromCookie } = require("../../services/runemanga");
 
 const router = Router();
 
@@ -21,13 +21,21 @@ function clean(...paths) {
 
 /**
  * POST /api/runemanga/translate/token
- * Body JSON: { token: "eyJ..." }
+ * Body JSON: { token: "eyJ..." } atau { cookie: "..." }
  * Token bisa didapat dari: runemanga.com → DevTools Network → /api/token → Response
  */
-router.post("/token", (req, res) => {
-  const { token } = req.body;
+router.post("/token", async (req, res) => {
+  const { token, cookie } = req.body || {};
+  if (cookie && typeof cookie === "string") {
+    try {
+      const result = await refreshTokenFromCookie(cookie);
+      return res.json({ success: true, expires: result.expires, expiresAt: new Date(result.expires).toISOString() });
+    } catch (err) {
+      return res.status(401).json({ success: false, message: err.message, code: err.code });
+    }
+  }
   if (!token || typeof token !== "string") {
-    return res.status(400).json({ success: false, message: "Body: { token: 'eyJ...' }" });
+    return res.status(400).json({ success: false, message: "Body: { token: 'eyJ...' } atau { cookie: '...' }" });
   }
   try {
     const result = setToken(token);
@@ -39,21 +47,22 @@ router.post("/token", (req, res) => {
 
 /**
  * GET /api/runemanga/translate/status
- * Cek apakah token valid dan kapan expire
+ * Cek apakah token valid dan kapan expire (auto-refresh jika RUNEMANGA_COOKIE tersedia)
  */
-router.get("/status", (req, res) => {
+router.get("/status", async (req, res) => {
   try {
-    const token   = getToken();
-    const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+    const token   = await getValidToken();
+    const payload = decodePayload(token) || {};
     const exp     = payload.exp ? payload.exp * 1000 : null;
     res.json({
-      success:   true,
-      plan:      payload.plan || "unknown",
-      expiresAt: exp ? new Date(exp).toISOString() : null,
-      expiresIn: exp ? Math.round((exp - Date.now()) / 1000) + "s" : null,
+      success:          true,
+      plan:             payload.plan || "unknown",
+      expiresAt:        exp ? new Date(exp).toISOString() : null,
+      expiresIn:        exp ? Math.round((exp - Date.now()) / 1000) + "s" : null,
+      hasCookieRefresh: Boolean(process.env.RUNEMANGA_COOKIE),
     });
   } catch (err) {
-    res.status(401).json({ success: false, message: err.message, code: err.code });
+    res.status(401).json({ success: false, message: err.message, code: err.code, expiresAt: err.expiresAt ? new Date(err.expiresAt).toISOString() : null });
   }
 });
 

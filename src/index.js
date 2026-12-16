@@ -126,38 +126,57 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 // ── RuneManga token expiry check ─────────────────────────
-function checkRunemangaToken() {
-  const token = process.env.RUNEMANGA_TOKEN;
-  if (!token) {
-    console.warn(`[runemanga] ⚠️  RUNEMANGA_TOKEN belum diset di .env`);
+async function checkRunemangaToken() {
+  const { decodePayload, getValidToken } = require('./services/runemanga');
+  let token = process.env.RUNEMANGA_TOKEN;
+  const hasCookie = Boolean(process.env.RUNEMANGA_COOKIE);
+
+  if (!token && !hasCookie) {
+    console.warn(`[runemanga] ⚠️  RUNEMANGA_TOKEN / RUNEMANGA_COOKIE belum diset di .env`);
+    console.warn(`[runemanga]    Set via: POST /api/runemanga/translate/token`);
     return;
   }
+
+  // If token is missing or expired/invalid and RUNEMANGA_COOKIE is available, auto-refresh now
+  if (hasCookie) {
+    try {
+      token = await getValidToken();
+    } catch (err) {
+      console.error(`[runemanga] ❌ Auto-refresh token gagal: ${err.message}`);
+      console.error(`[runemanga]    Update cookie/token via: POST /api/runemanga/translate/token`);
+      return;
+    }
+  }
+
   try {
-    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    const payload = decodePayload(token);
+    if (!payload) {
+      console.warn(`[runemanga] ⚠️  Token tidak bisa di-decode, pastikan format token benar`);
+      return;
+    }
     const exp = payload.exp ? payload.exp * 1000 : null;
     if (!exp) return;
 
-    const now      = Date.now();
-    const msLeft   = exp - now;
-    const daysLeft = Math.floor(msLeft / (1000 * 60 * 60 * 24));
-    const hoursLeft= Math.floor((msLeft % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const expiresAt= new Date(exp).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+    const now       = Date.now();
+    const msLeft    = exp - now;
+    const daysLeft  = Math.floor(msLeft / (1000 * 60 * 60 * 24));
+    const hoursLeft = Math.floor((msLeft % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const minsLeft  = Math.max(0, Math.floor((msLeft % (1000 * 60 * 60)) / (1000 * 60)));
+    const expiresAt = new Date(exp).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+    const cookieTag = hasCookie ? ' [auto-refresh cookie aktif]' : '';
 
     if (msLeft <= 0) {
       console.error(`[runemanga] ❌ Token EXPIRED sejak ${expiresAt}`);
       console.error(`[runemanga]    Update via: POST /api/runemanga/translate/token`);
-      console.error(`[runemanga]    Ambil token: chrome.storage.local.get(['account'], d => console.log(d.account.token))`);
+    } else if (daysLeft < 1 && hoursLeft < 1) {
+      console.log(`[runemanga] ✅ Token valid${cookieTag}, expires dalam ${minsLeft} menit (${expiresAt})`);
     } else if (daysLeft < 1) {
-      console.warn(`[runemanga] ⚠️  Token expires HARI INI dalam ${hoursLeft} jam (${expiresAt})`);
-      console.warn(`[runemanga]    Segera update via: POST /api/runemanga/translate/token`);
-    } else if (daysLeft <= 2) {
-      console.warn(`[runemanga] ⚠️  Token expires dalam ${daysLeft} hari ${hoursLeft} jam (${expiresAt})`);
-      console.warn(`[runemanga]    Update via: POST /api/runemanga/translate/token`);
+      console.log(`[runemanga] ✅ Token valid${cookieTag}, expires dalam ${hoursLeft} jam ${minsLeft} menit (${expiresAt})`);
     } else {
-      console.log(`[runemanga] ✅ Token valid, expires dalam ${daysLeft} hari ${hoursLeft} jam (${expiresAt})`);
+      console.log(`[runemanga] ✅ Token valid${cookieTag}, expires dalam ${daysLeft} hari ${hoursLeft} jam (${expiresAt})`);
     }
   } catch {
-    console.warn(`[runemanga] ⚠️  Token tidak bisa di-decode, pastikan format JWT benar`);
+    console.warn(`[runemanga] ⚠️  Token tidak bisa di-decode, pastikan format token benar`);
   }
 }
 

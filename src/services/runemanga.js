@@ -18,11 +18,78 @@ function getMime(ext) {
   return { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", avif: "image/avif" }[ext] || "image/jpeg";
 }
 
-function decodeExp(jwt) {
+function decodePayload(token) {
   try {
-    const payload = JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString());
-    return payload.exp ? payload.exp * 1000 : 0;
-  } catch { return 0; }
+    if (!token || typeof token !== "string") return null;
+    const parts = token.trim().split(".");
+    const payloadB64 = parts.length === 2 ? parts[0] : parts[1];
+    if (!payloadB64) return null;
+    return JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function decodeExp(token) {
+  const payload = decodePayload(token);
+  return payload?.exp ? payload.exp * 1000 : 0;
+}
+
+/**
+ * Ambil token baru dari https://runemanga.com/api/token menggunakan session cookie.
+ */
+async function refreshTokenFromCookie(cookieStr) {
+  const cookie = String(cookieStr || process.env.RUNEMANGA_COOKIE || "").trim();
+  if (!cookie) {
+    throw Object.assign(new Error("RUNEMANGA_COOKIE tidak diset di .env"), { code: "NO_COOKIE" });
+  }
+
+  const res = await fetch(`${SITE}/api/token`, {
+    method: "POST",
+    headers: {
+      "User-Agent": UA,
+      "Content-Type": "application/json",
+      "Origin": SITE,
+      "Referer": `${SITE}/`,
+      "Cookie": cookie,
+    },
+    body: JSON.stringify({}),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw Object.assign(
+      new Error(data.error || data.message || `Gagal refresh token RuneManga (HTTP ${res.status})`),
+      { code: res.status === 401 ? "COOKIE_EXPIRED" : "REFRESH_FAILED" }
+    );
+  }
+
+  const newToken = data.token || data.access_token || data.accessToken;
+  if (!newToken) {
+    throw new Error("Response /api/token tidak mengandung field token");
+  }
+
+  const info = setToken(newToken);
+
+  // Persist RUNEMANGA_COOKIE to .env if provided manually
+  if (cookieStr && cookieStr !== process.env.RUNEMANGA_COOKIE) {
+    process.env.RUNEMANGA_COOKIE = cookie;
+    try {
+      const envPath = path.resolve(process.cwd(), ".env");
+      if (existsSync(envPath)) {
+        let content = readFileSync(envPath, "utf8");
+        if (content.includes("RUNEMANGA_COOKIE=")) {
+          content = content.replace(/^RUNEMANGA_COOKIE=.*/m, `RUNEMANGA_COOKIE=${cookie}`);
+        } else {
+          content += `\nRUNEMANGA_COOKIE=${cookie}\n`;
+        }
+        writeFileSync(envPath, content, "utf8");
+      }
+    } catch (_) {}
+  }
+
+  return { token: newToken, expires: info.expires };
 }
 
 /**
@@ -41,7 +108,7 @@ function getToken() {
   const exp = decodeExp(envToken);
   if (exp && exp - now < 5 * 60 * 1000) {
     throw Object.assign(
-      new Error("RuneManga token expired. Update RUNEMANGA_TOKEN di .env via POST /api/runemanga/token"),
+      new Error("RuneManga token expired. Update RUNEMANGA_TOKEN di .env via POST /api/runemanga/translate/token"),
       { code: "TOKEN_EXPIRED", expiresAt: exp }
     );
   }
@@ -49,6 +116,18 @@ function getToken() {
   cachedToken    = envToken;
   tokenExpiresAt = exp || (now + 2 * 60 * 60 * 1000);
   return cachedToken;
+}
+
+async function getValidToken() {
+  try {
+    return getToken();
+  } catch (err) {
+    if ((err.code === "NO_TOKEN" || err.code === "TOKEN_EXPIRED") && process.env.RUNEMANGA_COOKIE) {
+      const refreshed = await refreshTokenFromCookie(process.env.RUNEMANGA_COOKIE);
+      return refreshed.token;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -90,7 +169,7 @@ function setToken(newToken) {
  * @param {string} opts.mode        — "translate" | "colorize" | "translate_colorize"
  */
 async function translateImage(fileBuffer, fileName, targetLang, opts = {}) {
-  const token      = getToken();
+  const token      = await getValidToken();
   const sourceLang = opts.sourceLang || "auto";
   const mode       = opts.mode || "translate";
   const ext        = fileName.split(".").pop().toLowerCase();
@@ -124,7 +203,7 @@ async function translateImage(fileBuffer, fileName, targetLang, opts = {}) {
   if (jobRes.status === 401 || jobRes.status === 403) {
     cachedToken = null; tokenExpiresAt = 0;
     throw Object.assign(
-      new Error("RuneManga token expired. Update via POST /api/runemanga/token"),
+      new Error("RuneManga token expired. Update via POST /api/runemanga/translate/token"),
       { code: "TOKEN_EXPIRED" }
     );
   }
@@ -165,4 +244,4 @@ async function translateImage(fileBuffer, fileName, targetLang, opts = {}) {
   return { jobId: job_id, resultUrl: `${API}${page.result_url}`, contentType, data, unchanged: page.unchanged || false };
 }
 
-module.exports = { translateImage, getToken, setToken };
+module.exports = { translateImage, getToken, getValidToken, setToken, decodePayload, refreshTokenFromCookie };
