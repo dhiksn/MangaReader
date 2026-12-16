@@ -4,6 +4,9 @@ const express = require('express');
 const cors = require('cors');
 const mangaRoutes = require('./routes/manga.routes');
 const proxyRoutes = require('./routes/proxy.routes');
+const translateMangaRoutes  = require('./routes/translate/manga');
+const translateToriiRoutes  = require('./routes/translate/torii');
+const translateRuneRoutes   = require('./routes/translate/runemanga');
 const { listSources } = require('./sources');
 const { authorMiddleware, getAuthor } = require('./utils/responseHelper');
 const { configureCors } = require('./middlewares/security');
@@ -112,6 +115,9 @@ app.get('/', (req, res) => {
 // Mount Routes
 app.use('/api', mangaRoutes);
 app.use('/api/proxy', proxyRoutes);
+app.use('/api/manga/translate', translateMangaRoutes);
+app.use('/api/torii/translate', translateToriiRoutes);
+app.use('/api/runemanga/translate', translateRuneRoutes);
 
 // 404 Handler for unmatched routes
 app.use(notFoundHandler);

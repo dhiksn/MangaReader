@@ -1,3 +1,4 @@
 node_modules/
 .env
 cf-clearance-scraper/
+uploads/
