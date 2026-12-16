@@ -125,6 +125,42 @@ app.use(notFoundHandler);
 // Global Centralized Error Handler
 app.use(errorHandler);
 
+// ── RuneManga token expiry check ─────────────────────────
+function checkRunemangaToken() {
+  const token = process.env.RUNEMANGA_TOKEN;
+  if (!token) {
+    console.warn(`[runemanga] ⚠️  RUNEMANGA_TOKEN belum diset di .env`);
+    return;
+  }
+  try {
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    const exp = payload.exp ? payload.exp * 1000 : null;
+    if (!exp) return;
+
+    const now      = Date.now();
+    const msLeft   = exp - now;
+    const daysLeft = Math.floor(msLeft / (1000 * 60 * 60 * 24));
+    const hoursLeft= Math.floor((msLeft % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const expiresAt= new Date(exp).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+
+    if (msLeft <= 0) {
+      console.error(`[runemanga] ❌ Token EXPIRED sejak ${expiresAt}`);
+      console.error(`[runemanga]    Update via: POST /api/runemanga/translate/token`);
+      console.error(`[runemanga]    Ambil token: chrome.storage.local.get(['account'], d => console.log(d.account.token))`);
+    } else if (daysLeft < 1) {
+      console.warn(`[runemanga] ⚠️  Token expires HARI INI dalam ${hoursLeft} jam (${expiresAt})`);
+      console.warn(`[runemanga]    Segera update via: POST /api/runemanga/translate/token`);
+    } else if (daysLeft <= 2) {
+      console.warn(`[runemanga] ⚠️  Token expires dalam ${daysLeft} hari ${hoursLeft} jam (${expiresAt})`);
+      console.warn(`[runemanga]    Update via: POST /api/runemanga/translate/token`);
+    } else {
+      console.log(`[runemanga] ✅ Token valid, expires dalam ${daysLeft} hari ${hoursLeft} jam (${expiresAt})`);
+    }
+  } catch {
+    console.warn(`[runemanga] ⚠️  Token tidak bisa di-decode, pastikan format JWT benar`);
+  }
+}
+
 // Start Server
 if (require.main === module) {
   app.listen(PORT, () => {
@@ -132,6 +168,9 @@ if (require.main === module) {
     console.log(` Manga Scraper API running on http://localhost:${PORT}`);
     console.log(` Active Sources: ${listSources().map((s) => s.id).join(', ')}`);
     console.log(`===============================================`);
+    checkRunemangaToken();
+    // Re-check setiap 12 jam
+    setInterval(checkRunemangaToken, 12 * 60 * 60 * 1000);
   });
 }
 
