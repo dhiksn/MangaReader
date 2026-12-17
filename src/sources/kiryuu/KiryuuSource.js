@@ -497,6 +497,39 @@ class KiryuuSource extends BaseSource {
     });
   }
 
+  _parseChapters($root) {
+    const chapters = [];
+    $root('div#chapter-list > div[data-chapter-number], div[data-chapter-number]').each((_, el) => {
+      const a = $root(el).find('a');
+      const href = a.attr('href');
+      if (!href) return;
+
+      const rawSlug = href.replace(/\/+$/, '').split('/').pop();
+      const chNumAttr = $root(el).attr('data-chapter-number');
+      const chNum = chNumAttr ? parseFloat(chNumAttr) : null;
+
+      // Short clean slug (e.g. "3862") instead of "chapter-3862.698726"
+      const cleanSlug =
+        chNum !== null && !isNaN(chNum)
+          ? String(chNum)
+          : rawSlug.replace(/^chapter-?/i, '').replace(/\.\d+$/, '') || rawSlug;
+
+      const chTitle = $root(el).find('div.font-medium span, span').first().text().trim() || `Chapter ${cleanSlug}`;
+      const date = $root(el).find('time').text().trim() || null;
+
+      chapters.push({
+        id: rawSlug,
+        rawSlug,
+        slug: cleanSlug,
+        chapterNumber: chNum,
+        title: chTitle,
+        createdAt: date,
+        url: href.startsWith('http') ? href : `${this.baseUrl}${href.startsWith('/') ? '' : '/'}${href}`,
+      });
+    });
+    return chapters;
+  }
+
   /**
    * Get detailed manga information and chapter list.
    * @param {string} slug
@@ -619,9 +652,9 @@ class KiryuuSource extends BaseSource {
       if (inputVal) mangaId = inputVal.trim();
     }
 
-    // Fetch chapters list
-    const chapters = [];
-    if (mangaId) {
+    // Fetch chapters list: parse from main HTML first, fallback to admin-ajax if empty
+    let chapters = this._parseChapters($);
+    if (chapters.length === 0 && mangaId) {
       const chUrl = `${this.baseUrl}/wp-admin/admin-ajax.php?manga_id=${mangaId}&page=1&action=chapter_list`;
       try {
         const chHtml = await getHtml(chUrl, {
@@ -637,34 +670,7 @@ class KiryuuSource extends BaseSource {
         });
 
         const $ch = cheerio.load(chHtml);
-        $ch('div#chapter-list > div[data-chapter-number], div[data-chapter-number]').each((_, el) => {
-          const a = $ch(el).find('a');
-          const href = a.attr('href');
-          if (!href) return;
-
-          const rawSlug = href.replace(/\/+$/, '').split('/').pop();
-          const chNumAttr = $ch(el).attr('data-chapter-number');
-          const chNum = chNumAttr ? parseFloat(chNumAttr) : null;
-
-          // Short clean slug (e.g. "3862") instead of "chapter-3862.698726"
-          const cleanSlug =
-            chNum !== null && !isNaN(chNum)
-              ? String(chNum)
-              : rawSlug.replace(/^chapter-?/i, '').replace(/\.\d+$/, '') || rawSlug;
-
-          const chTitle = $ch(el).find('div.font-medium span, span').first().text().trim() || `Chapter ${cleanSlug}`;
-          const date = $ch(el).find('time').text().trim() || null;
-
-          chapters.push({
-            id: rawSlug,
-            rawSlug,
-            slug: cleanSlug,
-            chapterNumber: chNum,
-            title: chTitle,
-            createdAt: date,
-            url: href.startsWith('http') ? href : `${this.baseUrl}${href.startsWith('/') ? '' : '/'}${href}`,
-          });
-        });
+        chapters = this._parseChapters($ch);
       } catch (_) {}
     }
 
