@@ -124,12 +124,6 @@ router.get('/image', async (req, res, next) => {
         referer = 'https://izanamiscans.my.id/';
       } else if (targetUrl.hostname.includes('cgbum')) {
         referer = 'https://cgbum.com/';
-      } else if (targetUrl.hostname.includes('lepoytl')) {
-        referer = 'https://www.lepoytl.my.id/';
-      } else if (targetUrl.hostname.includes('yurilab')) {
-        referer = 'https://yurilab.top/';
-      } else if (targetUrl.hostname.includes('maid.my.id')) {
-        referer = 'https://www.maid.my.id/';
       } else if (targetUrl.hostname.includes('natsu.one')) {
         referer = 'https://natsu.one/';
       } else if (targetUrl.hostname.includes('komikremaja')) {
@@ -140,8 +134,6 @@ router.get('/image', async (req, res, next) => {
         referer = 'https://fanfox.net/';
       } else if (targetUrl.hostname.includes('mangapill') || targetUrl.hostname.includes('mpcdn')) {
         referer = 'https://mangapill.com/';
-      } else if (targetUrl.hostname.includes('komikapk') || targetUrl.hostname.includes('cdn-guard.com')) {
-        referer = 'https://komikapk.app/';
       } else if (targetUrl.hostname.includes('dojing')) {
         referer = 'https://dojing.net/';
       } else if (targetUrl.hostname.includes('manhwaland') || targetUrl.hostname.includes('imgx-land') || targetUrl.hostname.includes('gmbr.pro')) {

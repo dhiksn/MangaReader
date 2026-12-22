@@ -788,8 +788,6 @@ router.get('/sources/:source/chapter/:slug/:chapter', resolveSource, async (req,
     } else if (req.mangaSource.name === 'softkomik') {
       const rawCdn = req.query.cdn || (req.query.server ? `cdn${req.query.server}` : 'cdn1');
       serverParam = String(rawCdn).toLowerCase().trim();
-    } else if (req.mangaSource.name === 'maid') {
-      serverParam = req.query.password || null;
     } else {
       serverParam = req.query.server || req.query.cdn;
     }

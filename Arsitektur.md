@@ -100,7 +100,6 @@ Dapat diambil realtime dari `GET /api/sources`. Response per source: `id`, `name
 | luvyaa | Luvyaa | v6.luvyaa.co | CF WAF → getHtmlCf |
 | crotpedia | CrotPedia | crotpedia.net | Login required |
 | mihentai | Mihentai | mihentai.net | NSFW |
-| maid | Maid | maid.my.id | |
 | ainz | AinzScans | v3.ainzscans01.com | REST API |
 | soulscans | SoulScans | s2.soulscans.fit | REST API |
 | komikstation | KomikStation | komikstation.org | |
@@ -110,12 +109,9 @@ Dapat diambil realtime dari `GET /api/sources`. Response per source: `id`, `name
 | izanamiscans | IzanamiScans | izanamiscans.my.id | |
 | mangasusuku | MangaSusuku | mangasusuku.com | |
 | kanzenin | Kanzenin | kanzenin.info | |
-| lepoytl | Lepoytl | lepoytl.my.id | |
-| yurilab | YuriLab | yurilab.top | Puppeteer untuk chapter |
 | natsu | Natsu | natsu.one | |
 | komikremaja | KomikRemaja | komikremaja.art | CF search → getHtmlCf |
 | shirodoujin | ShiroDoujin | shirodoujin.com | |
-| komikapk | KomikApk | komikapk.app | |
 | fanfox | FanFox | newm.fanfox.net | |
 | mangapill | Mangapill | mangapill.com | |
 | dojing | Dojing | dojing.net | |
@@ -481,7 +477,7 @@ Semua gambar (cover dan pages) **harus** di-proxy melalui endpoint ini karena:
 
 2. **Source tidak support semua endpoint** — cek dari `sorts` di `/api/sources`. Jika source tidak ada `rating` di `sorts`, jangan render tab Rating. 404 dari endpoint yg tidak support harus di-handle gracefully.
 
-3. **Loading state penting** — beberapa source (cgbum, yurilab) butuh waktu 15–60 detik untuk chapter pages (puppeteer PoW solving). Tampilkan spinner + estimasi waktu.
+3. **Loading state penting** — beberapa source (cgbum) butuh waktu 15–60 detik untuk chapter pages (puppeteer PoW solving). Tampilkan spinner + estimasi waktu.
 
 4. **Image error fallback** — jika `url` gambar gagal (CDN down), coba `directUrl` sebagai fallback, atau tampilkan placeholder.
 
