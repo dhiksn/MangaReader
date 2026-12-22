@@ -7,8 +7,8 @@ class AinzSource extends BaseSource {
   constructor() {
     super('ainz', 'AinzScans');
     this.baseUrl = 'https://v1.ainzscans.uk';
-    this.apiBase = 'https://api.ainzscans01.com';
-    this.icon = 'https://api.ainzscans01.com/api/uploads/site-branding/favicon-1773679687168-jsyhcr.png';
+    this.apiBase = 'https://v1.ainzscans.uk';
+    this.icon = 'https://v1.ainzscans.uk/api/uploads/site-branding/favicon-1796705281748-x4w5bg.png';
 
     this._cachedGenres = null;
     this._cachedGenresExpiresAt = 0;

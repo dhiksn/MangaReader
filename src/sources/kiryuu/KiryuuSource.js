@@ -6,7 +6,7 @@ const { createNotFound, createBadRequest, createBadGateway } = require('../../ut
 class KiryuuSource extends BaseSource {
   constructor() {
     super('kiryuu', 'Kiryuu');
-    this.domain = 'v7.kiryuu.to';
+    this.domain = 'v8.kiryuu.to';
     this.baseUrl = `https://${this.domain}`;
     this.icon = `${this.baseUrl}/favicon.ico`;
     this.pageSize = 24;
