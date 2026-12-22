@@ -72,11 +72,15 @@ class AinzSource extends BaseSource {
     try { return formatRelativeTime(iso); } catch { return iso.split('T')[0]; }
   }
 
+  _resolveCover(url) {
+    return url ? new URL(url, `${this.baseUrl}/`).toString() : null;
+  }
+
   _mapListItem(item) {
     return {
       title: item.title || item.slug,
       slug: item.slug,
-      cover: item.poster_image_url || null,
+      cover: this._resolveCover(item.poster_image_url),
       type: (item.comic_subtype || item.comic_type)?.toLowerCase() || null,
       status: this._parseState(item.comic_status),
       rating: this._parseRating(item.rating_average),
@@ -219,7 +223,7 @@ class AinzSource extends BaseSource {
 
     const title = json.title || cleanSlug;
     const altTitle = this._parseAltTitles(json.alternative_titles);
-    const cover = json.poster_image_url || null;
+    const cover = this._resolveCover(json.poster_image_url);
     const synopsis = json.synopsis || null;
     const status = this._parseState(json.comic_status);
     const type = (json.comic_subtype || json.comic_type)?.toLowerCase() || null;
@@ -271,7 +275,7 @@ class AinzSource extends BaseSource {
       related = recData.map((m) => ({
         title: m.title || m.slug,
         slug: m.slug,
-        cover: m.poster_image_url || null,
+        cover: this._resolveCover(m.poster_image_url),
         type: (m.comic_subtype || m.comic_type)?.toLowerCase() || null,
         rating: this._parseRating(m.rating_average),
       })).filter((m) => m.slug);
