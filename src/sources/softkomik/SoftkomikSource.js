@@ -395,10 +395,12 @@ class SoftkomikSource extends BaseSource {
       queryParams.push(`type=${encodeURIComponent(String(options.type).toLowerCase())}`);
     }
     if (options.genre) {
-      const singleGenre = String(options.genre).split(',')[0].trim();
-      if (singleGenre) {
-        const resolvedGenre = await this._resolveGenreName(singleGenre);
-        queryParams.push(`genre=${encodeURIComponent(resolvedGenre)}`);
+      const rawGenres = Array.isArray(options.genre)
+        ? options.genre
+        : String(options.genre).split(',').map((g) => g.trim()).filter(Boolean);
+      for (const g of rawGenres) {
+        const resolved = await this._resolveGenreName(g);
+        if (resolved) queryParams.push(`genreInclude=${encodeURIComponent(resolved)}`);
       }
     }
 
@@ -551,7 +553,7 @@ class SoftkomikSource extends BaseSource {
       headers: { Referer: `${this.baseUrl}/` },
     });
     const nextData = this._extractNextData(html);
-    const rawGenres = nextData?.props?.pageProps?.genre || [];
+    const rawGenres = nextData?.props?.pageProps?.genres || [];
 
     const genres = rawGenres.map((g) => ({
       name: g.label || g.name || g.value,
@@ -596,19 +598,28 @@ class SoftkomikSource extends BaseSource {
   }
 
   /**
-   * Get comics list filtered by genre from https://softkomik.app/komik/genre/:genre
-   * @param {string} genre Genre name (e.g. 'Action', 'Fantasy', 'ecchi', 'martial-arts')
-   * @param {number} [page=1] Page number
+   * Get comics list filtered by genre(s) from https://softkomik.app/komik/library
+   * Supports single genre (string) or multiple genres (comma-separated string or array).
+   * Multi-genre uses genreInclude query params: ?genreInclude=Action&genreInclude=Adult
+   *
+   * @param {string|string[]} genre  Single genre or comma-separated / array of genres
+   * @param {number} [page=1]        Page number
+   * @param {object} [options={}]    Extra options: sort, status, type, exclude
    */
-  async getByGenre(genre, page = 1) {
+  async getByGenre(genre, page = 1, options = {}) {
     const pageNum = parseInt(page, 10) || 1;
-    const rawGenre = String(genre || '').trim();
-    if (!rawGenre) {
-      throw new Error("Parameter 'genre' wajib diisi");
-    }
 
-    // Resolve case-sensitivity and slug mapping (e.g. 'ecchi' -> 'Ecchi', 'martial-arts' -> 'Martial Arts')
-    const targetGenre = await this._resolveGenreName(rawGenre);
+    // Normalise input → array of raw genre strings
+    const rawGenres = Array.isArray(genre)
+      ? genre
+      : String(genre || '').split(',').map((g) => g.trim()).filter(Boolean);
+
+    if (!rawGenres.length) throw new Error("Parameter 'genre' wajib diisi");
+
+    // Resolve each genre name to Softkomik's exact label
+    const resolvedGenres = await Promise.all(rawGenres.map((g) => this._resolveGenreName(g)));
+
+
 
     const headers = { Referer: `${this.baseUrl}/` };
     if (this._authCookies) {
@@ -620,17 +631,31 @@ class SoftkomikSource extends BaseSource {
       } catch (_) {}
     }
 
-    const url = `${this.baseUrl}/komik/genre/${encodeURIComponent(targetGenre)}?page=${pageNum}`;
+    // Selalu pakai library endpoint dengan genreInclude (konsisten dengan web app)
+    const sortBy = String(options.sort || '').toLowerCase() === 'popular' ? 'popular' : 'newKomik';
+    const params = [`page=${pageNum}`, `sortBy=${sortBy}`];
+    for (const g of resolvedGenres) params.push(`genreInclude=${encodeURIComponent(g)}`);
+    if (options.status) {
+      const s = String(options.status).toLowerCase();
+      const resolved = ['tamat', 'completed', 'finished', 'end'].includes(s) ? 'tamat' : 'ongoing';
+      params.push(`status=${resolved}`);
+    }
+    if (options.type) params.push(`type=${encodeURIComponent(String(options.type).toLowerCase())}`);
+    const url = `${this.baseUrl}/komik/library?${params.join('&')}`;
+
     const html = await getHtml(url, { headers });
     const nextData = this._extractNextData(html);
-    const genreData = nextData?.props?.pageProps?.data || nextData?.props?.pageProps?.libData || {};
+    const pageProps = nextData?.props?.pageProps || {};
+    const genreData = pageProps.libData || pageProps.data || {};
     const rawList = genreData?.data || [];
     const maxPage = genreData?.maxPage || 1;
-    const resolvedGenre = nextData?.props?.pageProps?.genre || targetGenre;
+    const resolvedGenreLabel = resolvedGenres.length === 1
+      ? (pageProps.genre || resolvedGenres[0])
+      : resolvedGenres.join(', ');
 
     if (pageNum > 1 && (pageNum > maxPage || rawList.length === 0)) {
       throw createNotFound(
-        `Halaman ${pageNum} tidak ditemukan untuk genre '${rawGenre}' (maksimal halaman ${maxPage})`,
+        `Halaman ${pageNum} tidak ditemukan untuk genre '${rawGenres.join(', ')}' (maksimal halaman ${maxPage})`,
         'NOT_FOUND'
       );
     }
@@ -640,7 +665,7 @@ class SoftkomikSource extends BaseSource {
       const gambar = (item.gambar || '').replace(/^\//, '');
       return {
         title: item.title,
-        slug: slug,
+        slug,
         cover: gambar ? `${this.coverUrl}/${gambar}` : null,
         status: this._normalizeStatus(item.status),
         type: item.type,
@@ -652,13 +677,10 @@ class SoftkomikSource extends BaseSource {
 
     return {
       source: this.name,
-      genre: resolvedGenre,
+      genre: resolvedGenreLabel,
+      genres: resolvedGenres,
       data,
-      pagination: formatPagination({
-        page: pageNum,
-        maxPage,
-        hasNextPage: pageNum < maxPage,
-      }),
+      pagination: formatPagination({ page: pageNum, maxPage, hasNextPage: pageNum < maxPage }),
       maxPage,
       page: pageNum,
       hasNextPage: pageNum < maxPage,
