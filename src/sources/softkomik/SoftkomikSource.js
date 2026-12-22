@@ -549,20 +549,32 @@ class SoftkomikSource extends BaseSource {
       return this._cachedGenres;
     }
 
-    const html = await getHtml(`${this.baseUrl}/komik/library`, {
-      headers: { Referer: `${this.baseUrl}/` },
-    });
+    const headers = { Referer: `${this.baseUrl}/` };
+    if (process.env.SOFTKOMIK_EMAIL && process.env.SOFTKOMIK_PASSWORD) {
+      try {
+        const cookies = await this._ensureAuthenticated();
+        if (cookies) headers['Cookie'] = cookies;
+      } catch (_) {}
+    } else if (this._authCookies) {
+      headers['Cookie'] = this._authCookies;
+    }
+
+    const html = await getHtml(`${this.baseUrl}/komik/library`, { headers });
     const nextData = this._extractNextData(html);
     const rawGenres = nextData?.props?.pageProps?.genres || [];
 
-    const genres = rawGenres.map((g) => ({
-      name: g.label || g.name || g.value,
-      slug: (g.label || g.name || '').toLowerCase().replace(/\s+/g, '-'),
-      contentRating: g.contentRating || 'normal',
-    }));
+    const genres = rawGenres
+      .map((g) => {
+        const name  = g.label || g.name  || g.value || '';
+        const value = g.value || g.label || g.name  || '';
+        const slug  = (g.key  || g.slug  || name).toLowerCase().replace(/\s+/g, '-');
+        return { name, value, slug, contentRating: g.contentRating || 'normal' };
+      })
+      .filter((g) => g.name && g.value)
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
 
     this._cachedGenres = genres;
-    this._cachedGenresExpiresAt = Date.now() + 24 * 60 * 60 * 1000; // cache for 24 hours
+    this._cachedGenresExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
     return genres;
   }
 
@@ -591,8 +603,7 @@ class SoftkomikSource extends BaseSource {
       });
       if (match) {
         return match.value || match.name;
-      }
-    } catch (_) {}
+      }    } catch (_) {}
 
     return raw;
   }
