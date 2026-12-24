@@ -39,6 +39,7 @@ const DoujinkuSource = require('./doujinku/DoujinkuSource');
 const KomikmuSource = require('./komikmu/KomikmuSource');
 const CosmicScansSource = require('./cosmicscans/CosmicScansSource');
 const KomikcastSource = require('./komikcast/KomikcastSource');
+const HatsuSource = require('./hatsu/HatsuSource');
 
 const sources = new Map();
 
@@ -119,6 +120,7 @@ registerSource(new DoujinkuSource());
 registerSource(new KomikmuSource());
 registerSource(new CosmicScansSource());
 registerSource(new KomikcastSource());
+registerSource(new HatsuSource());
 
 module.exports = {
   registerSource,

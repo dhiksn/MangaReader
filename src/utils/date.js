@@ -28,8 +28,12 @@ function formatRelativeTime(dateInput) {
   if (diffHour < 24) {
     return `${diffHour} jam yang lalu`;
   }
-  if (diffDay < 30) {
+  if (diffDay < 7) {
     return `${diffDay} hari yang lalu`;
+  }
+  const diffWeek = Math.floor(diffDay / 7);
+  if (diffDay < 30) {
+    return `${diffWeek} minggu yang lalu`;
   }
   if (diffMonth < 12) {
     return `${diffMonth} bulan yang lalu`;
