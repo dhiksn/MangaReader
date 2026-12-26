@@ -160,3 +160,28 @@ async function getHtmlCf(url, options = {}) {
 }
 
 module.exports.getHtmlCf = getHtmlCf;
+
+// ─── CF Worker proxy fetch ────────────────────────────────────────────────────
+
+/**
+ * Fetch HTML via CF Worker proxy.
+ * Worker URL dan secret diambil dari env WORKER_PROXY_URL dan WORKER_PROXY_SECRET.
+ *
+ * @param {string} url  Target URL yang mau di-fetch
+ */
+async function getHtmlViaWorker(url) {
+  const workerUrl = process.env.WORKER_PROXY_URL;
+  const secret    = process.env.WORKER_PROXY_SECRET;
+
+  if (!workerUrl) throw new Error('WORKER_PROXY_URL tidak diset di .env');
+  if (!secret)    throw new Error('WORKER_PROXY_SECRET tidak diset di .env');
+
+  const proxyUrl = `${workerUrl.replace(/\/$/, '')}/?url=${encodeURIComponent(url)}`;
+  const res = await fetchWithHeaders(proxyUrl, {
+    headers: { 'x-proxy-secret': secret },
+    timeout: 30000,
+  });
+  return await res.text();
+}
+
+module.exports.getHtmlViaWorker = getHtmlViaWorker;
