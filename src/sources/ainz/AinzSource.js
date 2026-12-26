@@ -31,6 +31,12 @@ class AinzSource extends BaseSource {
     };
   }
 
+  /** Normalize image URL — ganti domain lama ke apiBase yang aktif */
+  _fixImageUrl(url) {
+    if (!url) return null;
+    return url.replace(/https?:\/\/api\.ainzscans01\.com/g, this.apiBase);
+  }
+
   // ─── Private helpers ────────────────────────────────────────────────────────
 
   _resolveSort(raw) {
@@ -73,7 +79,10 @@ class AinzSource extends BaseSource {
   }
 
   _resolveCover(url) {
-    return url ? new URL(url, `${this.baseUrl}/`).toString() : null;
+    if (!url) return null;
+    // Ganti domain lama yang sudah mati
+    const fixed = url.replace(/https?:\/\/api\.ainzscans01\.com/g, this.apiBase);
+    return new URL(fixed, `${this.apiBase}/`).toString();
   }
 
   _mapListItem(item) {
@@ -335,7 +344,7 @@ class AinzSource extends BaseSource {
     if (!pagesArray.length) throw createBadGateway('Tidak ada gambar untuk chapter ini', 'UPSTREAM_ERROR');
 
     const pages = pagesArray.map((p, index) => {
-      const imgUrl = p.image_url || p.url || '';
+      const imgUrl = (p.image_url || p.url || '').replace(/https?:\/\/api\.ainzscans01\.com/g, this.apiBase);
       // cdnkuma.my.id has SSL issues — use directUrl without proxy
       const isCdnKuma = imgUrl.includes('cdnkuma');
       return {
