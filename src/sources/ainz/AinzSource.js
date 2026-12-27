@@ -31,12 +31,6 @@ class AinzSource extends BaseSource {
     };
   }
 
-  /** Normalize image URL — ganti domain lama ke apiBase yang aktif */
-  _fixImageUrl(url) {
-    if (!url) return null;
-    return url.replace(/https?:\/\/api\.ainzscans01\.com/g, this.apiBase);
-  }
-
   // ─── Private helpers ────────────────────────────────────────────────────────
 
   _resolveSort(raw) {
