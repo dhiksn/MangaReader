@@ -309,6 +309,7 @@ class KomikRemajaSource extends BaseSource {
         date,
       });
     });
+    chapters.reverse(); // newest first
 
     const related = [];
     const seenR = new Set();

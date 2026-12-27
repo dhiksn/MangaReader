@@ -6,9 +6,9 @@ const { formatRelativeTime } = require('../../utils/date');
 class ShinigamiSource extends BaseSource {
   constructor() {
     super('shinigami', 'Shinigami');
-    this.domain = 's1.shinigami.mx';
+    this.domain = 's2.shinigami.mx';
     this.baseUrl = `https://${this.domain}`;
-    this.icon = 'https://s1.shinigami.mx/assets/favicon-BcOFQb4e.png';
+    this.icon = 'https://s2.shinigami.mx/assets/favicon-BcOFQb4e.png';
     this.apiDomain = 'api.shinigami.io/v1';
     this.cdnDomain = 'cdn.shinigami.gg';
     this.pageSize = 24;
@@ -54,6 +54,27 @@ class ShinigamiSource extends BaseSource {
    */
   _pageToOffset(page, limit) {
     return (page - 1) * limit;
+  }
+
+  /**
+   * Match Shinigami's date display: relative time for < 30 days
+   * (jam/hari/minggu), then absolute date in WIB (e.g. "23 Nov 2026").
+   * @private
+   */
+  _formatDate(rawDate) {
+    if (!rawDate) return null;
+    const date = new Date(rawDate);
+    if (isNaN(date.getTime())) return String(rawDate);
+
+    const diffDays = (Date.now() - date.getTime()) / (24 * 60 * 60 * 1000);
+    if (diffDays < 30) return formatRelativeTime(date);
+
+    return new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta',
+    }).format(date);
   }
 
   /**
@@ -117,7 +138,7 @@ class ShinigamiSource extends BaseSource {
     if (!item) return null;
 
     const rawUpdatedAt = item.latest_chapter_time || item.updated_at || item.created_at;
-    const updatedAt = rawUpdatedAt ? formatRelativeTime(rawUpdatedAt) : null;
+    const updatedAt = rawUpdatedAt ? this._formatDate(rawUpdatedAt) : null;
 
     const cover = (item.cover_portrait_url && item.cover_portrait_url.trim())
       || (item.cover_image_url && item.cover_image_url.trim())
@@ -745,24 +766,12 @@ class ShinigamiSource extends BaseSource {
         : 'Chapter 1';
       const slugVal = chNum !== null ? String(chNum) : ch.chapter_id;
 
-      let cleanDate = null;
-      if (ch.release_date) {
-        const d = new Date(ch.release_date);
-        if (!isNaN(d.getTime())) {
-          const months = [
-            'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-            'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
-          ];
-          cleanDate = `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
-        }
-      }
-
       return {
         id: ch.chapter_id,
         slug: slugVal,
         chapterNumber: chNum,
         title: chTitle,
-        createdAt: cleanDate,
+        createdAt: ch.release_date ? this._formatDate(ch.release_date) : null,
       };
     });
 

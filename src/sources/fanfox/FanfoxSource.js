@@ -9,8 +9,8 @@ const PAGE_SIZE = 18;
 class FanfoxSource extends BaseSource {
   constructor() {
     super('fanfox', 'Fanfox');
-    this.baseUrl = 'https://newm.fanfox.net';
-    this.icon = 'https://newm.fanfox.net/favicon.ico';
+    this.baseUrl = 'https://www.fanfox.net';
+    this.icon = 'https://www.fanfox.net/favicon.ico';
   }
 
   getSupportedSorts() {
@@ -24,8 +24,12 @@ class FanfoxSource extends BaseSource {
 
   // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-  _headers() {
-    return { Referer: `${this.baseUrl}/` };
+  _headers(referer) {
+    return {
+      Referer: referer || `${this.baseUrl}/`,
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Cookie: 'isAdult=1',
+    };
   }
 
   _slugFromUrl(href) {
@@ -35,46 +39,32 @@ class FanfoxSource extends BaseSource {
   }
 
   _chapterPathFromUrl(href) {
-    // /manga/slug/c001/1.html → return "/manga/slug/c001/1.html"
     if (!href) return null;
     return href.startsWith('http') ? new URL(href).pathname : href;
-  }
-
-  /**
-   * Unpack the eval(function(p,a,c,k,e,d){...}) packer used by Fanfox
-   * and extract the newImgs array from the unpacked code.
-   */
-  _unpackNewImgs(packedCode) {
-    if (!packedCode || typeof packedCode !== 'string') return [];
-    const sandbox = { newImgs: null, newImginfos: null, pva: null };
-    // Override eval to execute the unpacked code in sandbox
-    sandbox.eval = (code) => {
-      try { vm.runInNewContext(code, sandbox); } catch (_) {}
-    };
-    try { vm.runInNewContext(packedCode, sandbox); } catch (_) {}
-    return Array.isArray(sandbox.newImgs) ? sandbox.newImgs : [];
   }
 
   _parseCardList($) {
     const items = [];
     const seen = new Set();
 
-    $('li').filter((_, el) => $(el).find('.manga-list-2-cover').length > 0).each((_, el) => {
-      const a = $(el).find('.manga-list-2-cover a').first();
-      const href = a.attr('href') || '';
+    // Structure: ul.manga-list-1-list > li > a[cover] > img.manga-list-1-cover
+    $('ul.manga-list-1-list li').each((_, el) => {
+      const coverA = $(el).find('a[href*="/manga/"]').first();
+      const href = coverA.attr('href') || '';
       const slug = this._slugFromUrl(href);
       if (!slug || seen.has(slug)) return;
       seen.add(slug);
 
-      const title = a.attr('title') || $(el).find('.manga-list-2-title a').text().trim();
+      const title = coverA.attr('title') || $(el).find('.manga-list-1-item-title a').text().trim();
       if (!title) return;
 
-      const cover = $(el).find('img.manga-list-2-cover-img').attr('src') || null;
-      const ratingRaw = $(el).find('.manga-list-2-tip span').text().trim();
-      const rating = ratingRaw && !isNaN(parseFloat(ratingRaw))
+      const cover = $(el).find('img.manga-list-1-cover').first().attr('src') || null;
+      const ratingRaw = $(el).find('.item-score').first().text().trim();
+      const rating = ratingRaw && !isNaN(parseFloat(ratingRaw)) && parseFloat(ratingRaw) > 0
         ? Math.round(parseFloat(ratingRaw) * 100) / 100 : null;
+      const latestCh = $(el).find('.manga-list-1-item-subtitle a').first().text().trim() || null;
 
-      items.push({ title, slug, cover, rating });
+      items.push({ title, slug, cover, rating, latestChapter: latestCh });
     });
 
     return items;
@@ -84,12 +74,29 @@ class FanfoxSource extends BaseSource {
     const html = await getHtml(url, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
-    const hasNextPage = data.length >= PAGE_SIZE;
-    const maxPage = hasNextPage ? pageNum + 1 : pageNum;
-    return { data, hasNextPage, maxPage };
+
+    // Pagination dari .pager-list a — format href="/directory/2.html?latest"
+    let maxPage = pageNum;
+    $('.pager-list a').each((_, el) => {
+      const href = $(el).attr('href') || '';
+      const m = href.match(/\/directory\/(\d+)\.html/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxPage) maxPage = n;
+      }
+    });
+    const hasNextPage = $('.pager-list a[href*=".html"]').filter((_, el) => {
+      const href = $(el).attr('href') || '';
+      const m = href.match(/\/directory\/(\d+)\.html/);
+      return m && parseInt(m[1], 10) === pageNum + 1;
+    }).length > 0 || (data.length >= PAGE_SIZE && maxPage > pageNum);
+
+    return { data, hasNextPage, maxPage: maxPage > pageNum ? maxPage : null };
   }
 
   _buildListUrl(sort, page) {
+    // Sort params: latest=?latest, news=?news, po=?po, rating=?rating
+    // Pagination: /directory/2.html?latest
     const sortMap = {
       latest:  '?latest',
       newest:  '?news',
@@ -97,8 +104,8 @@ class FanfoxSource extends BaseSource {
       rating:  '?rating',
     };
     const qs = sortMap[sort] || '?latest';
-    const pageParam = page > 1 ? `&page=${page}` : '';
-    return `${this.baseUrl}/directory/${qs}${pageParam}`;
+    const pagePart = page > 1 ? `${page}.html` : '';
+    return `${this.baseUrl}/directory/${pagePart}${qs}`;
   }
 
   // ─── Endpoints ───────────────────────────────────────────────────────────────
@@ -132,12 +139,16 @@ class FanfoxSource extends BaseSource {
     const $ = cheerio.load(html);
     const genres = [];
     const seen = new Set();
+    // Genre links ada di .browse-bar-filter-list a[href*="/directory/"]
+    // Filter yang bukan status/sort links
+    const skipNames = new Set(['ALL', 'All', 'New Updated', 'Completed', 'Ongoing',
+      'Popularity', 'Alphabetical', 'Rating', 'Chapters', 'News']);
     $('a[href*="/directory/"]').each((_, el) => {
       const href = $(el).attr('href') || '';
       const name = $(el).text().trim();
-      if (!name || name === 'All Genres' || name === 'All') return;
-      if (['Ongoing', 'Completed', 'Popular', 'New', 'Chapter', 'Ratings'].includes(name)) return;
-      const m = href.match(/\/directory\/([^/?#]+)\//);
+      if (!name || skipNames.has(name)) return;
+      // Harus match pola /directory/genre/
+      const m = href.match(/\/directory\/([a-z_-]+)\/?(?:\?|$)/);
       if (!m) return;
       const slug = m[1];
       if (!slug || seen.has(slug)) return;
@@ -153,14 +164,14 @@ class FanfoxSource extends BaseSource {
     if (!cleanGenre) throw createBadRequest("Parameter 'genre' wajib diisi", 'INVALID_PARAMETER');
     const sortMap = { latest: 'latest', newest: 'news', popular: 'po', rating: 'rating' };
     const sortParam = sortMap[options.sort || options.order || 'latest'] || 'latest';
-    const pageParam = pageNum > 1 ? `&page=${pageNum}` : '';
-    // Status filter: /directory/{genre}/{status}/?{sort}
     const statusMap = { ongoing: 'ongoing', completed: 'completed' };
     const statusSegment = statusMap[String(options.status || '').toLowerCase()];
+    // Pagination: /directory/genre/2.html?latest
+    const pagePart = pageNum > 1 ? `${pageNum}.html` : '';
     const path = statusSegment
-      ? `/directory/${encodeURIComponent(cleanGenre)}/${statusSegment}/`
-      : `/directory/${encodeURIComponent(cleanGenre)}/`;
-    const url = `${this.baseUrl}${path}?${sortParam}${pageParam}`;
+      ? `/directory/${encodeURIComponent(cleanGenre)}/${statusSegment}/${pagePart}`
+      : `/directory/${encodeURIComponent(cleanGenre)}/${pagePart}`;
+    const url = `${this.baseUrl}${path}?${sortParam}`;
     const { data, hasNextPage, maxPage } = await this._fetchListing(url, pageNum);
     return { source: this.name, genre: cleanGenre, page: pageNum, maxPage, hasNextPage, data };
   }
@@ -173,21 +184,29 @@ class FanfoxSource extends BaseSource {
     const html = await getHtml(url, { headers: this._headers() });
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
-    const hasNextPage = data.length >= PAGE_SIZE;
-    return { source: this.name, query: String(query || '').trim(), page: pageNum, hasNextPage, data };
+    let maxPage = pageNum;
+    $('.pager-list a').each((_, el) => {
+      const href = $(el).attr('href') || '';
+      const m = href.match(/page=(\d+)/);
+      if (m) { const n = parseInt(m[1], 10); if (n > maxPage) maxPage = n; }
+    });
+    const hasNextPage = maxPage > pageNum;
+    return { source: this.name, query: String(query || '').trim(), page: pageNum, maxPage: maxPage > pageNum ? maxPage : null, hasNextPage, data };
   }
 
   // Fanfox doesn't have type filtering — override to throw NOT_FOUND
   async getTypes() {
     throw createNotFound("Sumber 'fanfox' tidak menyediakan endpoint /types", 'NOT_FOUND');
-  }  async getDetails(slug) {
+  }
+
+  async getDetails(slug) {
     const cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '').split('/')[0];
     if (!cleanSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
     const url = `${this.baseUrl}/manga/${cleanSlug}/`;
     let html;
     try {
-      html = await getHtml(url, { headers: this._headers() });
+      html = await getHtml(url, { headers: this._headers(`${this.baseUrl}/`) });
     } catch (err) {
       if (err.statusCode === 404) throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di Fanfox`, 'NOT_FOUND');
       throw err;
@@ -195,65 +214,78 @@ class FanfoxSource extends BaseSource {
 
     const $ = cheerio.load(html);
 
-    const title = $('p.detail-top-bar-info-title').first().text().trim() || cleanSlug;
-    const cover = $('.detail-top-bar-cover img').first().attr('src') || null;
+    const title = $('.detail-info-right-title-font').first().text().trim() || cleanSlug;
+    const cover = $('.detail-info-cover-img').first().attr('src') ||
+                  $('.detail-bg-img').first().attr('src') || null;
 
-    // Author
-    const authorParts = [];
-    $('.detail-author-bar a').each((_, el) => {
-      const name = $(el).text().trim();
-      if (name) authorParts.push(name);
-    });
-    const author = authorParts.length ? authorParts.join(', ') : null;
-
-    // Synopsis
-    const synopsis = ($('.detail-text-bar p.fullcontent').text().trim() ||
-                     $('.detail-text-bar p').first().text().trim())
-                     .replace(/\.\.\.more\s*$/i, '').trim() || null;
-
-    // Status — "Ongoing (N)" from tab
-    const statusRaw = $('#tab-1').text().trim().toLowerCase();
+    // Status dari title tip
+    const statusRaw = $('.detail-info-right-title-tip').first().text().trim().toLowerCase();
     let status = null;
-    if (statusRaw.includes('ongoing')) status = 'ongoing';
+    if (statusRaw.includes('ongoing'))   status = 'ongoing';
     else if (statusRaw.includes('completed')) status = 'completed';
 
-    // Rating from detail info
-    const ratingRaw = $('em.detail-info-right-score-num, .detail-info-right-score em').first().text().trim();
+    // Rating dari score
+    const ratingRaw = $('.detail-info-right-score-num').first().text().trim();
     const rating = ratingRaw && !isNaN(parseFloat(ratingRaw))
       ? Math.round(parseFloat(ratingRaw) * 100) / 100 : null;
 
-    // Genres from detail info
+    // Author/Artist
+    const authorParts = [];
+    $('a[href*="/author/"], a[href*="/artist/"]').each((_, el) => {
+      const name = $(el).text().trim();
+      if (name) authorParts.push(name);
+    });
+    const author = authorParts.length ? [...new Set(authorParts)].join(', ') : null;
+
+    // Synopsis dari fullcontent
+    const synopsis = $('p.fullcontent').first().text().trim() || null;
+
+    // Genres dari detail-info-right-tag-list a
     const genres = [];
     const seenG = new Set();
-    $('a[href*="/directory/"]').each((_, el) => {
+    $('.detail-info-right-tag-list a[href*="/directory/"]').each((_, el) => {
       const name = $(el).text().trim();
-      if (!name || seenG.has(name) || name.length > 30) return;
+      if (!name || seenG.has(name)) return;
       seenG.add(name);
       const href = $(el).attr('href') || '';
       const m = href.match(/\/directory\/([^/?#]+)/);
       genres.push({ name, slug: m ? m[1] : name.toLowerCase().replace(/\s+/g, '_') });
     });
 
-    // Chapters from .detail-chapters-list a
+    // Extract comicid dari inline script
+    const comicid = (html.match(/var\s+comicid\s*=\s*"?(\d+)"?/) || [])[1] || null;
+
+    // Chapter list dari /template-{comicid}-s2/ (s2 = newest first)
     const chapters = [];
-    const seenCh = new Set();
-    $('.detail-chapters-list a[href*="/manga/"]').each((_, el) => {
-      const href = $(el).attr('href') || '';
-      if (!href || seenCh.has(href)) return;
-      seenCh.add(href);
-      const chTitle = $(el).attr('title') || $(el).text().trim();
-      // Extract chapter number from href: /manga/slug/c001/1.html → 1
-      const chNumMatch = href.match(/\/c(\d+)\//);
-      const chNum = chNumMatch ? parseInt(chNumMatch[1], 10) : null;
-      chapters.push({
-        title: chTitle,
-        slug: `${this.baseUrl}${href}`,
-        endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(this.baseUrl + href)}`,
-        number: chNum,
-      });
-    });
-    // Reverse to oldest-first
-    chapters.reverse();
+    if (comicid) {
+      try {
+        const chHtml = await getHtml(
+          `${this.baseUrl}/template-${comicid}-s2/`,
+          { headers: this._headers(url) }
+        );
+        const $c = cheerio.load(chHtml);
+        const seenCh = new Set();
+        $c('li').each((_, el) => {
+          const a = $c(el).find('a[href*="/manga/"]').first();
+          const href = a.attr('href') || '';
+          if (!href || seenCh.has(href)) return;
+          seenCh.add(href);
+          // Title format: "Vol.09 Ch.300 - Bye-Bye     Nov 05,2011"
+          const rawText = a.text().trim();
+          // Split title and date — date is after multiple spaces
+          const dateMatch = rawText.match(/\s{3,}(.+)$/);
+          const chTitle = dateMatch ? rawText.replace(dateMatch[0], '').trim() : rawText;
+          const date = dateMatch ? dateMatch[1].trim() : null;
+          chapters.push({
+            title: chTitle,
+            slug: `${this.baseUrl}${href}`,
+            endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(this.baseUrl + href)}`,
+            date,
+          });
+        });
+      } catch (_) {}
+    }
+    // scrape HTML sudah newest first, tidak perlu reverse
 
     return {
       source: this.name,
@@ -275,10 +307,8 @@ class FanfoxSource extends BaseSource {
 
     let chapterUrl;
     if (rawSlug.startsWith('http')) {
-      // Full URL passed (from endpoint field)
       chapterUrl = rawSlug;
     } else {
-      // slug + chapter number → /manga/{slug}/c{NNN}/1.html
       const chNum = String(chapter || '').replace(/^chapter-?/i, '').trim();
       const padded = chNum.padStart(3, '0');
       chapterUrl = `${this.baseUrl}/manga/${rawSlug}/c${padded}/1.html`;
@@ -286,7 +316,7 @@ class FanfoxSource extends BaseSource {
 
     let html;
     try {
-      html = await getHtml(chapterUrl, { headers: this._headers() });
+      html = await getHtml(chapterUrl, { headers: this._headers(this.baseUrl) });
     } catch (err) {
       if (err.statusCode === 404) throw createNotFound('Chapter tidak ditemukan di Fanfox', 'NOT_FOUND');
       throw err;
@@ -294,14 +324,42 @@ class FanfoxSource extends BaseSource {
 
     const $ = cheerio.load(html);
 
-    // Extract newImgs from packed script[0]
-    const script0 = $('script:not([src])').first().html() || '';
-    const rawImgs = this._unpackNewImgs(script0);
+    // Extract chapterid dan imagecount dari inline script
+    const chapterid = (html.match(/var\s+chapterid\s*=\s*(\d+)/) || [])[1];
+    const imagecount = parseInt((html.match(/var\s+imagecount\s*=\s*(\d+)/) || [])[1] || '0', 10);
 
-    if (!rawImgs.length) throw createBadGateway('Gagal menemukan gambar chapter dari Fanfox', 'UPSTREAM_ERROR');
+    if (!chapterid || !imagecount) throw createBadGateway('Gagal menemukan info chapter dari Fanfox', 'UPSTREAM_ERROR');
 
-    // URLs start with // — prepend https:
-    const images = rawImgs.map((u) => u.startsWith('//') ? `https:${u}` : u);
+    // Fetch gambar per halaman via chapterfun.ashx
+    const ajaxHeaders = {
+      ...this._headers(chapterUrl),
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+
+    const images = [];
+    const seen = new Set();
+    for (let p = 1; p <= imagecount; p++) {
+      try {
+        const resp = await getHtml(
+          `${this.baseUrl}/chapterfun.ashx?cid=${chapterid}&page=${p}&key=`,
+          { headers: ajaxHeaders }
+        );
+        // Response adalah packed eval() yang set var d = [url1, url2]
+        const sandbox = {};
+        try { vm.runInNewContext(resp, sandbox); } catch (_) {}
+        const arr = Array.isArray(sandbox.d) ? sandbox.d : [];
+        // arr[0] = current page image, arr[1] = preload next
+        const imgUrl = arr[0];
+        if (imgUrl && !seen.has(imgUrl)) {
+          seen.add(imgUrl);
+          images.push(imgUrl.startsWith('//') ? `https:${imgUrl}` : imgUrl);
+        }
+        // Small delay to avoid rate limiting
+        if (p < imagecount) await new Promise(r => setTimeout(r, 300));
+      } catch (_) {}
+    }
+
+    if (!images.length) throw createBadGateway('Gagal menemukan gambar chapter dari Fanfox', 'UPSTREAM_ERROR');
 
     const pageTitle = $('title').text()
       .replace(/\s*-\s*Read\s+.+$/i, '')

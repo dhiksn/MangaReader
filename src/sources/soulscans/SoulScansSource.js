@@ -333,7 +333,7 @@ class SoulScansSource extends BaseSource {
         endpoint: `/api/sources/${this.name}/chapter/${cleanSlug}/${encodeURIComponent(chId)}`,
         date,
       };
-    }).reverse();
+    }); // units sudah urut terbaru dulu dari API, tidak perlu reverse
 
     return {
       source: this.name,

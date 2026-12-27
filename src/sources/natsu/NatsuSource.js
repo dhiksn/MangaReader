@@ -431,7 +431,7 @@ class NatsuSource extends BaseSource {
         });
       } catch (_) { break; }
     }
-    return chapters.reverse();
+    return chapters; // scrape HTML sudah newest first
   }
 
   async getPages(slug, chapter) {

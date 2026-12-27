@@ -26,6 +26,29 @@ class LuvyaaSource extends BaseSource {
 
   // ─── Private helpers ────────────────────────────────────────────────────────
 
+  /** Detect a Cloudflare challenge page returned with HTTP 200. */
+  _isCfChallenge(html) {
+    if (!html) return false;
+    return /<title>\s*(Just a moment|Memeriksa browser|Tunggu sebentar|Attention Required)/i.test(html)
+      || /window\._cf_chl_opt|cf-chl-widget|cf-turnstile/i.test(html);
+  }
+
+  /**
+   * Fetch HTML directly first. Only fall back to cf-clearance-scraper when the
+   * request is actually blocked by Cloudflare (e.g. on a Linux VPS).
+   * Locally on Windows, Luvyaa can be accessed directly without the solver.
+   */
+  async _fetchHtml(url, options = {}) {
+    try {
+      const html = await getHtml(url, options);
+      if (!this._isCfChallenge(html)) return html;
+    } catch (err) {
+      const status = err.upstreamStatus || err.statusCode;
+      if (![403, 429, 503].includes(status)) throw err;
+    }
+    return await getHtmlCf(url, options);
+  }
+
   _slugFromUrl(href) {
     if (!href) return null;
     return href.replace(/^https?:\/\/[^/]+\//, '').replace(/\/$/, '') || null;
@@ -95,7 +118,7 @@ class LuvyaaSource extends BaseSource {
   }
 
   async _fetchListing(url, pageNum) {
-    const html = await getHtmlCf(url);
+    const html = await this._fetchHtml(url);
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
@@ -169,7 +192,7 @@ class LuvyaaSource extends BaseSource {
     const url = pageNum === 1
       ? `${this.baseUrl}/?s=${q}`
       : `${this.baseUrl}/page/${pageNum}/?s=${q}`;
-    const html = await getHtmlCf(url);
+    const html = await this._fetchHtml(url);
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
@@ -181,7 +204,7 @@ class LuvyaaSource extends BaseSource {
       return this._cachedGenres;
     }
 
-    const html = await getHtmlCf(`${this.baseUrl}/manga/?order=update`);
+    const html = await this._fetchHtml(`${this.baseUrl}/manga/?order=update`);
     const $ = cheerio.load(html);
     const genres = [];
     const seen = new Set();
@@ -227,7 +250,7 @@ class LuvyaaSource extends BaseSource {
     const type = options.type ? `&type=${encodeURIComponent(String(options.type).toLowerCase())}` : '';
     const url = `${this.baseUrl}/manga/?${genreParams}&order=${order}${status}${type}&page=${pageNum}`;
 
-    const html = await getHtmlCf(url);
+    const html = await this._fetchHtml(url);
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
@@ -264,7 +287,7 @@ class LuvyaaSource extends BaseSource {
     const url = `${this.baseUrl}/${cleanSlug}/`;
     let html;
     try {
-      html = await getHtmlCf(url);
+      html = await this._fetchHtml(url);
     } catch (err) {
       if (err.statusCode === 404) throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di Luvyaa`, 'NOT_FOUND');
       throw err;
@@ -388,21 +411,44 @@ class LuvyaaSource extends BaseSource {
 
     let html;
     try {
-      html = await getHtmlCf(chapterUrl);
+      html = await this._fetchHtml(chapterUrl);
     } catch (err) {
       if (err.statusCode === 404) throw createNotFound(`Chapter tidak ditemukan di Luvyaa`, 'NOT_FOUND');
       throw err;
     }
 
-    // Extract ts_reader.run({...}) JSON
-    const match = html.match(/ts_reader\.run\s*\(\s*(\{[\s\S]*?\})\s*\)\s*;/);
-    if (!match) throw createBadGateway('Gagal menemukan data gambar chapter dari Luvyaa (ts_reader not found)', 'UPSTREAM_ERROR');
+    // Extract ts_reader.run({...}) JSON or decode #lv-rc[data-p][data-s]
+    const $ = cheerio.load(html);
+    let tsData = null;
 
-    let tsData;
-    try {
-      tsData = JSON.parse(match[1]);
-    } catch (err) {
-      throw createBadGateway(`Gagal memproses data gambar chapter dari Luvyaa: ${err.message}`, 'UPSTREAM_ERROR');
+    const match = html.match(/ts_reader\.run\s*\(\s*(\{[\s\S]*?\})\s*\)\s*;/);
+    if (match) {
+      try {
+        tsData = JSON.parse(match[1]);
+      } catch (err) {
+        throw createBadGateway(`Gagal memproses data gambar chapter dari Luvyaa: ${err.message}`, 'UPSTREAM_ERROR');
+      }
+    } else {
+      const lvEl = $('#lv-rc');
+      const p = lvEl.attr('data-p') || '';
+      const s = lvEl.attr('data-s') || '';
+      if (p && s) {
+        try {
+          const raw = Buffer.from(p.split('').reverse().join(''), 'base64').toString('binary');
+          const key = Buffer.from(s.split('').reverse().join(''), 'base64').toString('binary');
+          const bytes = Buffer.alloc(raw.length);
+          for (let i = 0; i < raw.length; i++) {
+            bytes[i] = raw.charCodeAt(i) ^ key.charCodeAt(i % key.length) ^ ((i * 31) & 255);
+          }
+          tsData = JSON.parse(bytes.toString('utf8'));
+        } catch (err) {
+          throw createBadGateway(`Gagal mendekode data gambar chapter dari Luvyaa: ${err.message}`, 'UPSTREAM_ERROR');
+        }
+      }
+    }
+
+    if (!tsData) {
+      throw createBadGateway('Gagal menemukan data gambar chapter dari Luvyaa (ts_reader / #lv-rc not found)', 'UPSTREAM_ERROR');
     }
 
     const sources = tsData.sources || [];
@@ -420,7 +466,6 @@ class LuvyaaSource extends BaseSource {
     }));
 
     // Clean title from page <title>
-    const $ = cheerio.load(html);
     const pageTitle = $('title').text()
       .replace(/\s*[-–|]\s*Luvyaa.*$/i, '')
       .replace(/\s*[-–|]\s*v6\..*/i, '')

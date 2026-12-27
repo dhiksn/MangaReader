@@ -6,7 +6,7 @@ const { createNotFound, createBadRequest, createBadGateway } = require('../../ut
 class VoratoonSource extends BaseSource {
   constructor() {
     super('voratoon', 'VoraToon');
-    this.baseUrl = 'https://v10.voratoon.com';
+    this.baseUrl = 'https://14.voratoon.com';
     this.icon = `${this.baseUrl}/icon.png`;
 
     // Genres cache
@@ -384,7 +384,18 @@ class VoratoonSource extends BaseSource {
     }
 
     let type = null;
-    if (altTitle) {
+    // Cari Format dari .info-item — "Format: MANHWA/MANGA/MANHUA"
+    $('.info-item').each((_, el) => {
+      const label = $(el).find('.info-label').text().trim().toLowerCase();
+      if (label === 'format') {
+        const val = $(el).find('.info-val').text().replace(/\s+/g, ' ').trim().toLowerCase();
+        if (val.includes('manhwa')) type = 'manhwa';
+        else if (val.includes('manhua')) type = 'manhua';
+        else if (val.includes('manga')) type = 'manga';
+      }
+    });
+    // Fallback: deteksi dari karakter unicode altTitle
+    if (!type && altTitle) {
       if (/[\uac00-\ud7a3]/.test(altTitle)) type = 'manhwa';
       else if (/[\u3040-\u30ff]/.test(altTitle)) type = 'manga';
       else if (/[\u4e00-\u9fff]/.test(altTitle)) type = 'manhua';

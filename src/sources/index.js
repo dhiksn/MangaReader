@@ -24,7 +24,7 @@ const KomikstationSource = require('./komikstation/KomikstationSource');
 const KomikindochSource = require('./komikindoch/KomikindochSource');
 const SasangeyouSource = require('./sasangeyou/SasangeyouSource');
 const CgbumSource = require('./cgbum/CgbumSource');
-const IzanamiScansSource = require('./izanamiscans/IzanamiScansSource');
+const AsmoriSource = require('./asmori/AsmoriSource');
 const MangaSusukuSource = require('./mangasusuku/MangaSusukuSource');
 const KanzeninSource = require('./kanzenin/KanzeninSource');
 const NatsuSource = require('./natsu/NatsuSource');
@@ -38,7 +38,6 @@ const SxkomikSource = require('./sxkomik/SxkomikSource');
 const DoujinkuSource = require('./doujinku/DoujinkuSource');
 const KomikmuSource = require('./komikmu/KomikmuSource');
 const CosmicScansSource = require('./cosmicscans/CosmicScansSource');
-const KomikcastSource = require('./komikcast/KomikcastSource');
 const HatsuSource = require('./hatsu/HatsuSource');
 
 const sources = new Map();
@@ -105,7 +104,7 @@ registerSource(new KomikstationSource());
 registerSource(new KomikindochSource());
 registerSource(new SasangeyouSource());
 registerSource(new CgbumSource());
-registerSource(new IzanamiScansSource());
+registerSource(new AsmoriSource());
 registerSource(new MangaSusukuSource());
 registerSource(new KanzeninSource());
 registerSource(new NatsuSource());
@@ -119,7 +118,6 @@ registerSource(new SxkomikSource());
 registerSource(new DoujinkuSource());
 registerSource(new KomikmuSource());
 registerSource(new CosmicScansSource());
-registerSource(new KomikcastSource());
 registerSource(new HatsuSource());
 
 module.exports = {

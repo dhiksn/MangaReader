@@ -24,7 +24,15 @@ router.get('/image', async (req, res, next) => {
 
     let referer = req.query.referer;
 
-    if (!referer) {
+    // Override referer berdasarkan hostname gambar — lebih prioritas dari referer yang dikirim client
+    if (
+      targetUrl.hostname.includes('komiku') ||
+      targetUrl.hostname.includes('image.komiku') ||
+      targetUrl.hostname.includes('image2.komiku') ||
+      targetUrl.hostname.includes('img.komiku')
+    ) {
+      referer = null; // komiku.to CDN tidak butuh referer, malah diblok kalau ada
+    } else if (!referer) {
       if (
         targetUrl.hostname.includes('komik.im') ||
         targetUrl.hostname.includes('softkomik') ||
@@ -32,8 +40,8 @@ router.get('/image', async (req, res, next) => {
         targetUrl.hostname.includes('psy1.komik')
       ) {
         referer = 'https://softkomik.app/';
-      } else if (targetUrl.hostname.includes('komiku') || targetUrl.hostname.includes('thumbnail.komiku')) {
-        referer = 'https://komiku.org/';
+      } else if (targetUrl.hostname.includes('komiku') || targetUrl.hostname.includes('thumbnail.komiku') || targetUrl.hostname.includes('image.komiku') || targetUrl.hostname.includes('image2.komiku') || targetUrl.hostname.includes('img.komiku')) {
+        referer = 'https://komiku.to/';
       } else if (targetUrl.hostname.includes('ikiru')) {
         referer = 'https://v1.ikiru.ws/';
       } else if (targetUrl.hostname.includes('bacakomik') || targetUrl.hostname.includes('amatipolanya')) {
@@ -152,8 +160,8 @@ router.get('/image', async (req, res, next) => {
     const fetchHeaders = {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      Referer: referer,
       Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      ...(referer ? { Referer: referer } : {}),
     };
 
     let upstreamRes;

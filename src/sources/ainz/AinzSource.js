@@ -238,24 +238,22 @@ class AinzSource extends BaseSource {
       .filter((g) => g.slug && g.name)
       .map((g) => ({ name: g.name, slug: g.slug }));
 
-    // Chapters — units array, newest first after reverse
+    // Chapters — units array, API return newest first
     const rawUnits = json.units || [];
     const chapters = rawUnits.map((ch) => {
       const chNum = ch.number || ch.sort_number || '';
       const chNumClean = parseFloat(chNum) % 1 === 0 ? String(parseInt(chNum, 10)) : String(parseFloat(chNum));
       const chTitle = ch.title || `Chapter ${chNumClean}`;
       const date = this._formatDate(ch.created_at);
-      // Use numeric ID from slug field or id for chapter URL
-      // Web uses numeric ID: /comic/{slug}/chapter/{numericId}
-      const chId = ch.slug || ch.id; // slug is like "chapter-337", id is UUID
+      const chId = ch.slug || ch.id;
       return {
         title: chTitle,
         slug: chId,
-        chapterId: ch.id, // UUID for API
+        chapterId: ch.id,
         endpoint: `/api/sources/${this.name}/chapter/${cleanSlug}/${encodeURIComponent(chId)}`,
         date,
       };
-    }).reverse(); // newest first
+    });
 
     // Related — from recommendations endpoint
     let related = [];

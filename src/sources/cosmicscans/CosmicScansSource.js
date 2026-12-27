@@ -64,7 +64,7 @@ class CosmicScansSource extends BaseSource {
     super('cosmicscans', 'CosmicScans');
     this.baseUrl   = 'https://05.cosmicscans.to';
     this.apiBase   = 'https://cdncid.csmcscns.id/v1';
-    this.icon      = 'https://cdncid.csmcscns.id/uploads/2025/09/ICON-COSMIC.png';
+    this.icon      = 'https://raw.githubusercontent.com/keiyoushi/extensions-source/main/src/id/cosmicscansid/res/mipmap-xxxhdpi/ic_launcher.png';
     this.pageSize  = 24;
     this._cursors  = new Map();
   }

@@ -364,6 +364,36 @@ class LumosSource extends BaseSource {
       });
     });
 
+    // Related — "Series Terkait": h2 → parent div.flex → next sibling ul.grid
+    const related = [];
+    const seenR = new Set();
+    $('h2').filter((_, el) => /series terkait/i.test($(el).text())).each((_, heading) => {
+      $(heading).parent().next().find('a[href*="/comic/"]').each((__, card) => {
+        const href  = $(card).attr('href') || '';
+        const rSlug = this._slugFromComicUrl(href);
+        if (!rSlug || seenR.has(rSlug) || rSlug === cleanSlug) return;
+        seenR.add(rSlug);
+
+        const imgEl  = $(card).find('img').first();
+        const rTitle = imgEl.attr('alt') || $(card).text().trim().split('\n')[0].trim();
+        const rCover = imgEl.attr('src') || null;
+        const resolvedCover = rCover
+          ? (rCover.startsWith('http') ? rCover : `${this.baseUrl}${rCover}`)
+          : null;
+
+        // latestChapter — ambil dari span/div yang mengandung "Chapter X" saja
+        const chEl = $(card).find('p, span, div').filter((__, n) => /^Chapter\s+[\d.]+$/i.test($(n).text().trim())).first();
+        const chMatch = (chEl.length ? chEl.text() : $(card).text()).match(/Chapter\s+([\d.]+)/i);
+
+        related.push({
+          title        : rTitle,
+          slug         : rSlug,
+          cover        : resolvedCover,
+          latestChapter: chMatch ? chMatch[1] : null,
+        });
+      });
+    });
+
     return {
       source: this.name,
       title,
@@ -374,6 +404,7 @@ class LumosSource extends BaseSource {
       genres,
       totalChapters: chapters.length,
       chapters,
+      related,
     };
   }
 

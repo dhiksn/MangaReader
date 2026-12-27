@@ -6,8 +6,8 @@ const { createNotFound, createBadRequest, createBadGateway } = require('../../ut
 class KomikindochSource extends BaseSource {
   constructor() {
     super('komikindoch', 'KomikIndo');
-    this.baseUrl = 'https://komikindo.ch';
-    this.icon = `https://komikindo.ch/wp-content/uploads/2020/12/fav-79x83.png`;
+    this.baseUrl = 'https://komikindo.lat';
+    this.icon = `https://komikindo.lat/wp-content/uploads/2020/12/fav-79x83.png`;
 
     this._cachedGenres = null;
     this._cachedGenresExpiresAt = 0;
@@ -56,6 +56,40 @@ class KomikindochSource extends BaseSource {
     const items = [];
     const seen = new Set();
 
+    // New k3-card layout (komikindo.lat)
+    $('.k3-card').each((_, el) => {
+      const a = $(el).find('.k3-copy h3 a, a.k3-picture, a').first();
+      const href = a.attr('href') || $(el).find('a[href*="/komik/"]').first().attr('href') || '';
+      const slug = this._slugFromKomikUrl(href);
+      if (!slug || seen.has(slug)) return;
+      seen.add(slug);
+
+      const title = $(el).find('.k3-copy h3').first().text().trim() ||
+                    a.attr('title')?.replace(/^Komik\s*/i, '').trim() || '';
+      if (!title) return;
+
+      const cover = $(el).find('.k3-pic img, img').first().attr('src') || null;
+      const type = ($(el).attr('data-kind') || $(el).find('.k3-pill').first().text() || '').trim().toLowerCase() || null;
+
+      const kindText = $(el).find('.k3-kind').text().trim().toLowerCase();
+      let status = null;
+      if (kindText.includes('ongoing') || kindText.includes('berjalan')) status = 'ongoing';
+      else if (kindText.includes('completed') || kindText.includes('tamat')) status = 'completed';
+      else if (kindText.includes('hiatus')) status = 'hiatus';
+
+      const chText = $(el).find('.k3-by .k3-ch').text().trim();
+      const chMatch = chText.match(/(?:Chapter|Ch\.?)\s*([0-9.]+)/i);
+      const latestChapter = chMatch ? chMatch[1] : chText || null;
+
+      const ratingRaw = $(el).find('.k3-score').text().trim();
+      const rating = ratingRaw && !isNaN(parseFloat(ratingRaw)) ? parseFloat(ratingRaw) : null;
+
+      items.push({ title, slug, cover, type, status, latestChapter, rating });
+    });
+
+    if (items.length > 0) return items;
+
+    // Legacy .animepost fallback
     $('.animepost').each((_, el) => {
       const a = $(el).find('a').first();
       const href = a.attr('href') || '';
@@ -264,17 +298,27 @@ class KomikindochSource extends BaseSource {
     const order = this._resolveOrder(options.order || options.sort || 'update');
     const genres = await this.getGenres();
 
-    // KomikIndo.ch hanya support single genre filter
-    const key = cleanGenre.split(',')[0].trim();
-    const found = genres.find((g) => g.slug === key || g.name.toLowerCase() === key);
-    if (!found) throw createNotFound(`Genre '${key}' tidak ditemukan di KomikIndo`, 'NOT_FOUND');
+    const keys = cleanGenre.split(',').map((k) => k.trim()).filter(Boolean);
+    const foundList = keys.map((key) => {
+      const found = genres.find((g) => g.slug === key || g.name.toLowerCase() === key);
+      if (!found) throw createNotFound(`Genre '${key}' tidak ditemukan di KomikIndo`, 'NOT_FOUND');
+      return found;
+    });
 
-    const url = this._buildListUrl(order, pageNum, `genre%5B%5D=${encodeURIComponent(found.slug)}`);
+    const genreParams = foundList.map((g) => `genre%5B%5D=${encodeURIComponent(g.slug)}`).join('&');
+    const url = this._buildListUrl(order, pageNum, genreParams);
     const html = await getHtml(url, { headers: { Referer: `${this.baseUrl}/` } });
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
-    return { source: this.name, genre: found.name, page: pageNum, maxPage, hasNextPage, data };
+    return {
+      source: this.name,
+      genre: foundList.map((g) => g.name).join(', '),
+      page: pageNum,
+      maxPage,
+      hasNextPage,
+      data,
+    };
   }
 
   async getTypes() {
@@ -312,19 +356,21 @@ class KomikindochSource extends BaseSource {
     const altTitle = $('span.alternative').text().trim() || null;
 
     // Cover — direct src
-    const cover = $('.thumb img, .kh-left img').first().attr('src') || null;
+    const cover = $('.ks-cover img, .ks-volume img, .thumb img, .kh-left img').first().attr('src') || null;
 
-    // AltTitle, Status, Type, Author from .spe spans
+    // AltTitle, Status, Type, Author from .ks-facts (komikindo.lat) or .spe spans (legacy)
     let altTitleFromSpe = null, status = null, type = null, author = null, year = null;
-    $('.spe span').each((_, el) => {
+    $('.ks-facts > *, .spe span').each((_, el) => {
       const raw = $(el).text();
-      const label = raw.split('\n')[0]?.trim().toLowerCase() || '';
-      const value = raw.replace(/^[^\n]+\n/, '').replace(/\s+/g, ' ').trim();
+      const cleanLine = raw.replace(/\s+/g, ' ').trim();
+      const colonIdx = cleanLine.indexOf(':');
+      const label = (colonIdx !== -1 ? cleanLine.slice(0, colonIdx) : raw.split('\n')[0] || '').trim().toLowerCase();
+      const value = (colonIdx !== -1 ? cleanLine.slice(colonIdx + 1) : raw.replace(/^[^\n]+\n/, '')).replace(/\s+/g, ' ').trim();
       if (label.startsWith('judul alternatif')) altTitleFromSpe = value || null;
       else if (label.startsWith('status')) {
-        if (raw.toLowerCase().includes('berjalan') || raw.toLowerCase().includes('ongoing')) status = 'ongoing';
-        else if (raw.toLowerCase().includes('tamat') || raw.toLowerCase().includes('completed')) status = 'completed';
-        else if (raw.toLowerCase().includes('hiatus')) status = 'hiatus';
+        if (value.toLowerCase().includes('berjalan') || value.toLowerCase().includes('ongoing')) status = 'ongoing';
+        else if (value.toLowerCase().includes('tamat') || value.toLowerCase().includes('completed')) status = 'completed';
+        else if (value.toLowerCase().includes('hiatus')) status = 'hiatus';
       } else if (label.startsWith('jenis komik') || label.startsWith('type')) {
         type = value?.toLowerCase() || null;
       } else if (label.startsWith('pengarang') || label.startsWith('author')) {
@@ -338,8 +384,10 @@ class KomikindochSource extends BaseSource {
     // Use altTitle from spe if span.alternative is empty
     const finalAltTitle = altTitle || altTitleFromSpe || null;
 
-    // Synopsis — ambil langsung, bersihkan whitespace
-    const synopsis = $('div.entry-content-single').text().replace(/\s+/g, ' ').trim() || null;
+    // Synopsis — #sinopsis p (komikindo.lat) or legacy div.entry-content-single
+    const synopsis = $('#sinopsis p').map((_, el) => $(el).text().trim()).get().join(' ').trim() ||
+                     $('div.entry-content-single').text().replace(/\s+/g, ' ').trim() ||
+                     $('.ks-intro').text().replace(/\s+/g, ' ').trim() || null;
 
     // Rating
     const ratingRaw = $('[itemprop="ratingValue"]').attr('content') ||
@@ -349,7 +397,7 @@ class KomikindochSource extends BaseSource {
     // Genres — extract slug from /genres/{slug}/
     const genres = [];
     const seenGenres = new Set();
-    $('.genre-info a, .seriestugenre a, .mgen a').each((_, el) => {
+    $('.ks-genres a, .genre-info a, .seriestugenre a, .mgen a').each((_, el) => {
       const href = $(el).attr('href') || '';
       const match = href.match(/\/genres?\/([^/]+)\/?$/);
       const genreSlug = match ? match[1] : null;

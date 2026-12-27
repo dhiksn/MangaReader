@@ -1,7 +1,6 @@
 const BaseSource = require('../BaseSource');
 const { createNotFound, createBadRequest, createBadGateway } = require('../../utils/errors');
 const { formatPagination } = require('../../utils/responseHelper');
-const { formatRelativeTime } = require('../../utils/date');
 
 /**
  * WestManga Source for manga-api.
@@ -229,6 +228,28 @@ class WestmangaSource extends BaseSource {
    * @returns {Object}
    * @private
    */
+  _extractTimestamp(value) {
+    if (!value) return null;
+    if (typeof value === 'object') return value.time || null;
+    if (typeof value === 'number') return value;
+    return null;
+  }
+
+  /**
+   * Format a Unix timestamp (seconds) the same way WestManga's website does:
+   * browser-local time in WIB, e.g. "13 Oct 2019 22:00".
+   * @private
+   */
+  _formatWibDateTime(ts) {
+    if (!ts) return null;
+    const d = new Date(Number(ts) * 1000 + 7 * 60 * 60 * 1000);
+    if (isNaN(d.getTime())) return null;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mm = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()} ${hh}:${mm}`;
+  }
+
   _formatMangaItem(item) {
     if (!item) return null;
 
@@ -252,18 +273,8 @@ class WestmangaSource extends BaseSource {
     const latestChapter = latest?.number ? `Chapter ${latest.number}` : null;
     const chapterSlug = latest?.slug || null;
 
-    let updatedAt = null;
-    if (latest?.updated_at) {
-      if (typeof latest.updated_at === 'object' && latest.updated_at.formatted) {
-        updatedAt = latest.updated_at.formatted;
-      } else if (typeof latest.updated_at === 'object' && latest.updated_at.time) {
-        updatedAt = formatRelativeTime(latest.updated_at.time * 1000);
-      } else if (typeof latest.updated_at === 'number') {
-        updatedAt = formatRelativeTime(latest.updated_at * 1000);
-      } else {
-        updatedAt = String(latest.updated_at);
-      }
-    }
+    const updatedTs = this._extractTimestamp(latest?.updated_at) || this._extractTimestamp(latest?.created_at);
+    const updatedAt = this._formatWibDateTime(updatedTs);
 
     return {
       title: item.title,
@@ -686,21 +697,12 @@ class WestmangaSource extends BaseSource {
     // Synopsis cleanup (strip html tags if any)
     let synopsis = data.sinopsis ? data.sinopsis.replace(/<[^>]+>/g, '').trim() : null;
 
-    // Chapters
+    // Chapters — the website displays created_at (original release date),
+    // not updated_at, converted to WIB and formatted like "13 Oct 2019 22:00".
     const chapters = (data.chapters || []).map((ch) => {
       const chNum = ch.number ? parseFloat(ch.number) : null;
-      let date = null;
-      if (ch.updated_at) {
-        if (typeof ch.updated_at === 'object' && ch.updated_at.formatted) {
-          date = ch.updated_at.formatted;
-        } else if (typeof ch.updated_at === 'object' && ch.updated_at.time) {
-          date = formatRelativeTime(ch.updated_at.time * 1000);
-        } else if (typeof ch.updated_at === 'number') {
-          date = formatRelativeTime(ch.updated_at * 1000);
-        } else {
-          date = String(ch.updated_at);
-        }
-      }
+      const dateTs = this._extractTimestamp(ch.created_at) || this._extractTimestamp(ch.updated_at);
+      const date = this._formatWibDateTime(dateTs);
 
       return {
         id: ch.slug,

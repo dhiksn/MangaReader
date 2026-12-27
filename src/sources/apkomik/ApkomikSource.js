@@ -26,6 +26,29 @@ class ApkomikSource extends BaseSource {
 
   // ─── Private helpers ────────────────────────────────────────────────────────
 
+  /** Detect a Cloudflare challenge page returned with HTTP 200. */
+  _isCfChallenge(html) {
+    if (!html) return false;
+    return /<title>\s*(Just a moment|Memeriksa browser|Tunggu sebentar|Attention Required)/i.test(html)
+      || /window\._cf_chl_opt|cf-chl-widget|cf-turnstile/i.test(html);
+  }
+
+  /**
+   * Fetch HTML directly first. Only fall back to cf-clearance-scraper when the
+   * request is actually blocked by Cloudflare (e.g. on a Linux VPS).
+   * Locally on Windows, Apkomik can be accessed directly without the solver.
+   */
+  async _fetchHtml(url, options = {}) {
+    try {
+      const html = await getHtml(url, options);
+      if (!this._isCfChallenge(html)) return html;
+    } catch (err) {
+      const status = err.upstreamStatus || err.statusCode;
+      if (![403, 429, 503].includes(status)) throw err;
+    }
+    return await getHtmlCf(url, options);
+  }
+
   /** Strip Photon/CDN resize params from cover URLs. */
   _cleanCoverUrl(url) {
     if (!url) return null;
@@ -86,7 +109,7 @@ class ApkomikSource extends BaseSource {
 
   /** Fetch a listing page and parse cards + pagination. */
   async _fetchListing(url, pageNum) {
-    const html = await getHtmlCf(url);
+    const html = await this._fetchHtml(url);
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { hasNextPage, maxPage } = this._parsePagination($);
@@ -164,7 +187,7 @@ class ApkomikSource extends BaseSource {
       pageNum === 1
         ? `${this.baseUrl}/?s=${q}`
         : `${this.baseUrl}/page/${pageNum}/?s=${q}`;
-    const html = await getHtmlCf(url);
+    const html = await this._fetchHtml(url);
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { hasNextPage, maxPage } = this._parsePagination($);
@@ -187,7 +210,7 @@ class ApkomikSource extends BaseSource {
       return this._cachedGenres;
     }
 
-    const html = await getHtmlCf(`${this.baseUrl}/manga/`);
+    const html = await this._fetchHtml(`${this.baseUrl}/manga/`);
     const $ = cheerio.load(html);
     const genres = [];
     const seen = new Set();
@@ -231,7 +254,7 @@ class ApkomikSource extends BaseSource {
 
     const genreParams = found.map((g) => `genre%5B%5D=${g.id}`).join('&');
     const url = `${this.baseUrl}/manga/?${genreParams}&order=${order}&page=${pageNum}`;
-    const html = await getHtmlCf(url);
+    const html = await this._fetchHtml(url);
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { hasNextPage, maxPage } = this._parsePagination($);
@@ -268,7 +291,7 @@ class ApkomikSource extends BaseSource {
     const url = `${this.baseUrl}/manga/${cleanSlug}/`;
     let html;
     try {
-      html = await getHtmlCf(url);
+      html = await this._fetchHtml(url);
     } catch (err) {
       if (err.statusCode === 404) {
         throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di Apkomik`, 'NOT_FOUND');
@@ -438,7 +461,7 @@ class ApkomikSource extends BaseSource {
 
     let html;
     try {
-      html = await getHtmlCf(chapterUrl);
+      html = await this._fetchHtml(chapterUrl);
     } catch (err) {
       if (err.statusCode === 404) {
         throw createNotFound(`Chapter tidak ditemukan di Apkomik: ${chapterUrl}`, 'NOT_FOUND');

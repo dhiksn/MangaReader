@@ -184,14 +184,15 @@ class ShiroDoujinSource extends BaseSource {
     const order = this._resolveOrder(options.order || options.sort || 'update');
     const allGenres = await this.getGenres();
     const keys = cleanGenre.split(',').map((g) => g.trim()).filter(Boolean);
-    const found = keys.map((key) => {
+
+    // Resolve genre — kalau tidak ada di list, pakai slug langsung (mungkin genre hidden seperti 'milf')
+    const resolved = keys.map((key) => {
       const match = allGenres.find((g) => g.slug === key || g.name.toLowerCase() === key);
-      if (!match) throw createNotFound(`Genre '${key}' tidak ditemukan di ShiroDoujin`, 'NOT_FOUND');
-      return match;
+      return match || { name: key, slug: key };
     });
 
-    // Fetch with genre filter
-    const genreParams = found.map((g) => `genre%5B%5D=${encodeURIComponent(g.slug)}`).join('&');
+    // Fetch dengan genre filter
+    const genreParams = resolved.map((g) => `genre%5B%5D=${encodeURIComponent(g.slug)}`).join('&');
     const url = `${this.baseUrl}/advanced-search/?order=${order}&${genreParams}`;
     const html = await getHtml(url, { headers: this._headers() });
     const $ = cheerio.load(html);
@@ -219,7 +220,7 @@ class ShiroDoujinSource extends BaseSource {
     });
 
     const { data, maxPage, hasNextPage, page: pageNum } = this._paginate(allItems, page);
-    return { source: this.name, genre: found.map((g) => g.name).join(', '), page: pageNum, maxPage, hasNextPage, data };
+    return { source: this.name, genre: resolved.map((g) => g.name).join(', '), page: pageNum, maxPage, hasNextPage, data };
   }
 
   async getTypes() {
@@ -271,62 +272,59 @@ class ShiroDoujinSource extends BaseSource {
 
     const title = $('h1').first().text().trim() || cleanSlug;
 
-    const altTitle = $('div.series-native-title').text().trim() || null;
+    // Alt title dari .series-alternative
+    const altTitleRaw = $('.series-alternative').text().trim();
+    const altTitle = altTitleRaw.replace(/^Judul native:\s*/i, '').trim() || null;
+
     const cover = $('.series-cover-card img').first().attr('src') || null;
 
-    const synopsis = $('.series-synopsis p').first().text().trim() || null;
+    // Synopsis dari .series-description-content
+    const synopsis = $('.series-description-content').text().trim() || null;
 
-    // Type from span.type, e.g. "type Manhwa"
-    const typeClass = $('span[class*="type "]').first().attr('class') || '';
-    const typeMatch = typeClass.match(/\btype\s+(\S+)/i);
-    const type = typeMatch ? typeMatch[1].toLowerCase() : null;
-
-    // Status from span.status
-    const statusRaw = $('span.status').first().attr('class') || $('span.status').first().text().trim();
+    // Type & Status dari .series-subline — format "Manhwa/Ongoing"
+    const sublineText = $('.series-subline').first().text().trim();
+    const sublineParts = sublineText.split('/').map(s => s.trim());
+    const type   = sublineParts[0] ? sublineParts[0].toLowerCase() : null;
+    const statusRaw = (sublineParts[1] || '').toLowerCase();
     let status = null;
-    const statusText = $('span.status').first().text().trim().toLowerCase();
-    if (statusText.includes('ongoing') || statusRaw.toLowerCase().includes('ongoing')) status = 'ongoing';
-    else if (statusText.includes('completed') || statusRaw.toLowerCase().includes('completed')) status = 'completed';
-    else if (statusText.includes('hiatus')) status = 'hiatus';
+    if (statusRaw.includes('ongoing'))   status = 'ongoing';
+    else if (statusRaw.includes('completed')) status = 'completed';
+    else if (statusRaw.includes('hiatus'))    status = 'hiatus';
 
-    // Author from .series-meta-item b:contains(Author)
-    let author = null;
-    $('.series-meta-item').each((_, el) => {
-      const label = $(el).find('b').text().trim().toLowerCase();
-      const val = $(el).find('span').text().trim();
-      if (label.includes('author') && val) { author = val; return false; }
+    // Author dari .series-creators — format "AuthorNama"
+    const creatorsText = $('.series-creators').text().trim();
+    const authorMatch  = creatorsText.match(/Author(.+?)(?:Artist|Project|$)/is);
+    const author       = authorMatch ? authorMatch[1].trim() : null;
+
+    // Rating dari .series-stat — format "Rating8.9"
+    let rating = null;
+    $('.series-stat').each((_, el) => {
+      const text = $(el).text().trim();
+      const m = text.match(/^Rating([\d.]+)/i);
+      if (m) { rating = Math.round(parseFloat(m[1]) * 100) / 100; return false; }
     });
 
-    // Rating from .series-score-card strong
-    const ratingRaw = $('.series-score-card strong').first().text().trim();
-    const rating = ratingRaw && !isNaN(parseFloat(ratingRaw))
-      ? Math.round(parseFloat(ratingRaw) * 100) / 100 : null;
-
-    // Genres from .series-genres a
+    // Genres dari .series-tags a
     const genres = [];
-    const seenG = new Set();
-    $('.series-genres a').each((_, el) => {
+    const seenG  = new Set();
+    $('.series-tags a').each((_, el) => {
       const href = $(el).attr('href') || '';
       const name = $(el).text().trim().replace(/,\s*$/, '');
-      const m = href.match(/\/genre\/([^/?#]+)/);
+      const m    = href.match(/\/genre\/([^/?#]+)/);
       const genreSlug = m ? m[1] : name.toLowerCase().replace(/\s+/g, '-');
       if (!name || seenG.has(name)) return;
       seenG.add(name);
       genres.push({ name, slug: genreSlug });
     });
 
-    // Chapters from [data-chapter-list] li
+    // Chapters dari [data-chapter-list] li
     const chapters = [];
     $('[data-chapter-list] li').each((_, el) => {
       const a = $(el).find('a').first();
       const href = a.attr('href') || '';
       if (!href) return;
-      // Title from <strong>
-      const chTitle = $(el).find('strong').text().trim() || a.text().trim();
-      // Date — get text node from <span>, skip icon
-      const spanEl = $(el).find('a span').first();
-      const dateText = spanEl.contents().filter((_, n) => n.type === 'text').text().trim() ||
-                       spanEl.text().trim().replace(/^[^\w]*/, '') || null;
+      const chTitle = $(el).find('strong').text().trim() || a.text().replace(/\s+/g, ' ').trim();
+      const dateText = $(el).find('.series-chapter-date').text().trim() || null;
       chapters.push({
         title: chTitle,
         slug: href,
@@ -334,8 +332,7 @@ class ShiroDoujinSource extends BaseSource {
         date: dateText || null,
       });
     });
-    // Reverse so oldest first
-    chapters.reverse();
+    // scrape HTML sudah newest first, tidak perlu reverse
 
     // Related — from "Popular" section, rotate all/week every 10min; day skipped (empty on site)
     const related = [];
