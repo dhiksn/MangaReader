@@ -109,7 +109,7 @@ router.get('/image', async (req, res, next) => {
       } else if (targetUrl.hostname.includes('voratoon')) {
         referer = 'https://v10.voratoon.com/';
       } else if (targetUrl.hostname.includes('luvyaa')) {
-        referer = 'https://v6.luvyaa.co/';
+        referer = 'https://v7.luvyaa.co/';
       } else if (targetUrl.hostname.includes('pixhentai') || targetUrl.hostname.includes('openhentai')) {
         referer = 'https://pixhentai.com/';
       } else if (targetUrl.hostname.includes('hentaicrot')) {

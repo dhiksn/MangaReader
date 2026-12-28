@@ -1,15 +1,14 @@
 const cheerio = require('cheerio');
 const BaseSource = require('../BaseSource');
-const { getHtml, getHtmlCf } = require('../../utils/httpClient');
+const { getHtml } = require('../../utils/httpClient');
 const { createNotFound, createBadRequest, createBadGateway } = require('../../utils/errors');
 
 class LuvyaaSource extends BaseSource {
   constructor() {
     super('luvyaa', 'Luvyaa');
-    this.baseUrl = 'https://v6.luvyaa.co';
-    this.icon = `https://v6.luvyaa.co/wp-content/uploads/2025/08/cropped-Icon-web-2-32x32.png`;
+    this.baseUrl = 'https://v7.luvyaa.co';
+    this.icon = 'https://v7.luvyaa.co/favicon.ico';
 
-    // Genres cache
     this._cachedGenres = null;
     this._cachedGenresExpiresAt = 0;
   }
@@ -17,69 +16,80 @@ class LuvyaaSource extends BaseSource {
   getSupportedSorts() {
     return [
       { id: 'latest', name: 'Terbaru' },
-      { id: 'update', name: 'Diperbarui' },
-      { id: 'popular', name: 'Populer' },
+      { id: 'popular', name: 'Terpopuler' },
+      { id: 'rating', name: 'Rating' },
+      { id: 'chapters', name: 'Chapter Terbanyak' },
       { id: 'az', name: 'A-Z' },
-      { id: 'za', name: 'Z-A' },
     ];
   }
 
   // ─── Private helpers ────────────────────────────────────────────────────────
 
-  /** Detect a Cloudflare challenge page returned with HTTP 200. */
-  _isCfChallenge(html) {
-    if (!html) return false;
-    return /<title>\s*(Just a moment|Memeriksa browser|Tunggu sebentar|Attention Required)/i.test(html)
-      || /window\._cf_chl_opt|cf-chl-widget|cf-turnstile/i.test(html);
+  get _headers() {
+    return {
+      Referer: `${this.baseUrl}/`,
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    };
   }
 
-  /**
-   * Fetch HTML directly first. Only fall back to cf-clearance-scraper when the
-   * request is actually blocked by Cloudflare (e.g. on a Linux VPS).
-   * Locally on Windows, Luvyaa can be accessed directly without the solver.
-   */
-  async _fetchHtml(url, options = {}) {
-    try {
-      const html = await getHtml(url, options);
-      if (!this._isCfChallenge(html)) return html;
-    } catch (err) {
-      const status = err.upstreamStatus || err.statusCode;
-      if (![403, 429, 503].includes(status)) throw err;
-    }
-    return await getHtmlCf(url, options);
+  _absUrl(url) {
+    if (!url) return null;
+    if (url.startsWith('http://') || url.startsWith('https://')) return url;
+    return `${this.baseUrl}${url.startsWith('/') ? '' : '/'}${url}`;
   }
 
   _slugFromUrl(href) {
     if (!href) return null;
-    return href.replace(/^https?:\/\/[^/]+\//, '').replace(/\/$/, '') || null;
+    const m = href.match(/\/komik\/([^/?#]+)/);
+    return m ? m[1] : null;
   }
 
-  _resolveOrder(raw) {
+  _resolveSort(raw) {
     const map = {
-      latest: 'latest',
-      newest: 'latest',
-      new: 'latest',
-      added: 'latest',
-      update: 'update',
-      diperbarui: 'update',
-      latest_update: 'update',
+      latest: '',
+      update: '',
+      newest: '',
+      new: '',
       popular: 'popular',
       popularity: 'popular',
+      rating: 'rating',
+      chapters: 'chapters',
       az: 'title',
       title: 'title',
-      za: 'titlereverse',
-      titlereverse: 'titlereverse',
     };
-    return map[String(raw || '').toLowerCase()] || 'latest';
+    return map[String(raw || '').toLowerCase()] ?? '';
+  }
+
+  _parseTypeFromText(text) {
+    const lower = String(text || '').toLowerCase();
+    if (lower.includes('manhwa')) return 'manhwa';
+    if (lower.includes('manhua')) return 'manhua';
+    if (lower.includes('manga')) return 'manga';
+    return null;
+  }
+
+  _parseStatusFromText(text) {
+    const lower = String(text || '').toLowerCase();
+    if (lower.includes('ongoing')) return 'ongoing';
+    if (lower.includes('completed') || lower.includes('tamat')) return 'completed';
+    if (lower.includes('hiatus')) return 'hiatus';
+    if (lower.includes('cancelled') || lower.includes('dibatalkan')) return 'cancelled';
+    return null;
   }
 
   _parsePagination($, currentPage) {
     let maxPage = currentPage;
-    $('.pagination a.page-numbers').each((_, el) => {
-      const n = parseInt($(el).text().trim(), 10);
-      if (!isNaN(n) && n > maxPage) maxPage = n;
+    $('a[href*="page="]').each((_, el) => {
+      const m = ($(el).attr('href') || '').match(/[?&]page=(\d+)/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxPage) maxPage = n;
+      }
     });
-    const hasNextPage = $('.pagination a.next.page-numbers').length > 0;
+    const hasNextPage =
+      $('a[href*="page="]').filter((_, el) => /berikutnya|next/i.test($(el).text())).length > 0 ||
+      maxPage > currentPage;
     return { maxPage: maxPage > currentPage ? maxPage : null, hasNextPage };
   }
 
@@ -87,38 +97,42 @@ class LuvyaaSource extends BaseSource {
     const items = [];
     const seen = new Set();
 
-    $('.bs').each((_, el) => {
-      const a = $(el).find('.bsx a').first();
-      const href = a.attr('href') || '';
+    $('article.ui-card').each((_, el) => {
+      const link = $(el).find('a[href*="/komik/"]').first();
+      const href = link.attr('href') || '';
       const slug = this._slugFromUrl(href);
       if (!slug || seen.has(slug)) return;
       seen.add(slug);
 
-      const title = a.attr('title') || $(el).find('.tt').text().trim();
+      const title =
+        $(el).find('h3 a').first().text().trim() ||
+        $(el).find('img').first().attr('alt')?.trim() ||
+        '';
       if (!title) return;
 
-      const cover = $(el).find('img.ts-post-image, img').first().attr('src') || null;
+      const rawCover =
+        $(el).find('img.ui-card-media, img').first().attr('src') ||
+        $(el).find('img').first().attr('data-src') ||
+        null;
+      const cover = this._absUrl(rawCover);
 
-      const latestChText = $(el).find('.epxs').text().trim();
-      const latestChMatch = latestChText.match(/Chapter\s+([0-9.]+)/i);
-      const latestChapter = latestChMatch ? latestChMatch[1] : latestChText || null;
+      const typeLabel = $(el).find('span[title]').first().attr('title') || '';
+      const type = this._parseTypeFromText(typeLabel);
 
-      // Type from class: "type Manhwa" → extract second class
-      const typeClass = $(el).find('[class*="type "]').attr('class') || '';
-      const typeMatch = typeClass.match(/\btype\s+(\S+)/i);
-      const type = typeMatch ? typeMatch[1].toLowerCase() : null;
+      const chText =
+        $(el).find('a[href*="/baca/"]').first().text().trim() ||
+        $(el).find('span').filter((__, s) => /\d+\s*Ch\b/i.test($(s).text())).first().text().trim();
+      const chMatch = chText.match(/(?:Ch\.?\s*)?([0-9]+(?:\.[0-9]+)?)/i);
+      const latestChapter = chMatch ? chMatch[1] : null;
 
-      const ratingRaw = $(el).find('.numscore').text().trim();
-      const rating = ratingRaw && !isNaN(parseFloat(ratingRaw)) ? parseFloat(ratingRaw) : null;
-
-      items.push({ title: title.trim(), slug, cover, type, latestChapter, rating });
+      items.push({ title, slug, cover, type, latestChapter });
     });
 
     return items;
   }
 
   async _fetchListing(url, pageNum) {
-    const html = await this._fetchHtml(url);
+    const html = await getHtml(url, { headers: this._headers });
     const $ = cheerio.load(html);
     const data = this._parseCardList($);
     const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
@@ -129,74 +143,70 @@ class LuvyaaSource extends BaseSource {
 
   async getLatest(page = 1) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const url = `${this.baseUrl}/manga/?order=update&page=${pageNum}`;
+    const url = `${this.baseUrl}/komik?isNsfw=true${pageNum > 1 ? `&page=${pageNum}` : ''}`;
     const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
     return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
   }
 
   async getNewest(page = 1) {
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const url = `${this.baseUrl}/manga/?status=&type=&order=latest&page=${pageNum}`;
-    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
-    return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
+    return this.getLatest(page);
   }
 
   async getPopular(page = 1) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const url = `${this.baseUrl}/manga/?order=popular&page=${pageNum}`;
+    const url = `${this.baseUrl}/komik?isNsfw=true&sort=popular${pageNum > 1 ? `&page=${pageNum}` : ''}`;
+    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
+    return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
+  }
+
+  async getRating(page = 1) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const url = `${this.baseUrl}/komik?isNsfw=true&sort=rating${pageNum > 1 ? `&page=${pageNum}` : ''}`;
+    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
+    return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
+  }
+
+  async getChapters(page = 1) {
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const url = `${this.baseUrl}/komik?isNsfw=true&sort=chapters${pageNum > 1 ? `&page=${pageNum}` : ''}`;
     const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
     return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
   }
 
   async getAz(page = 1) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const url = `${this.baseUrl}/manga/?order=title&page=${pageNum}`;
-    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
-    return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
-  }
-
-  async getZa(page = 1) {
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const url = `${this.baseUrl}/manga/?order=titlereverse&page=${pageNum}`;
+    const url = `${this.baseUrl}/komik?isNsfw=true&sort=title${pageNum > 1 ? `&page=${pageNum}` : ''}`;
     const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
     return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
   }
 
   async getList(page = 1, options = {}) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const order = this._resolveOrder(options.order || options.sort || 'update');
-    const params = new URLSearchParams({ order, page: pageNum });
+    const params = new URLSearchParams({ isNsfw: 'true' });
+    const sort = this._resolveSort(options.sort || options.order);
+    if (sort) params.set('sort', sort);
     if (options.status) params.set('status', String(options.status).toLowerCase());
-    if (String(options.type || '').trim().toLowerCase() === 'pornhwa') {
-      params.append('genre[]', '50');
-      params.set('type', '');
-    } else if (options.type) {
-      params.set('type', String(options.type).toLowerCase());
-    }
+    if (options.type) params.set('type', String(options.type).toLowerCase());
+    if (options.q || options.query) params.set('q', String(options.q || options.query).trim());
     if (options.genre) {
-      const genres = await this.getGenres();
-      const keys = String(options.genre).split(',').map((g) => g.trim().toLowerCase()).filter(Boolean);
-      for (const key of keys) {
-        const match = genres.find((g) => g.slug === key || g.name.toLowerCase() === key || g.id === key);
-        if (match) params.append('genre[]', match.id);
-      }
+      const firstGenre = String(options.genre).split(',')[0].trim().toLowerCase();
+      if (firstGenre) params.set('genre', firstGenre);
     }
-    const url = `${this.baseUrl}/manga/?${params.toString()}`;
+    if (pageNum > 1) params.set('page', String(pageNum));
+
+    const url = `${this.baseUrl}/komik?${params.toString()}`;
     const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
     return { source: this.name, page: pageNum, maxPage, hasNextPage, data };
   }
 
   async search(query, page = 1) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const q = encodeURIComponent(String(query || '').trim());
-    const url = pageNum === 1
-      ? `${this.baseUrl}/?s=${q}`
-      : `${this.baseUrl}/page/${pageNum}/?s=${q}`;
-    const html = await this._fetchHtml(url);
-    const $ = cheerio.load(html);
-    const data = this._parseCardList($);
-    const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
-    return { source: this.name, query: String(query || '').trim(), page: pageNum, maxPage, hasNextPage, data };
+    const q = String(query || '').trim();
+    const params = new URLSearchParams({ isNsfw: 'true', q });
+    if (pageNum > 1) params.set('page', String(pageNum));
+    const url = `${this.baseUrl}/komik?${params.toString()}`;
+    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
+    return { source: this.name, query: q, page: pageNum, maxPage, hasNextPage, data };
   }
 
   async getGenres() {
@@ -204,59 +214,46 @@ class LuvyaaSource extends BaseSource {
       return this._cachedGenres;
     }
 
-    const html = await this._fetchHtml(`${this.baseUrl}/manga/?order=update`);
+    const html = await getHtml(`${this.baseUrl}/komik?isNsfw=true`, { headers: this._headers });
     const $ = cheerio.load(html);
     const genres = [];
     const seen = new Set();
 
-    // Dari filter form: input[name="genre[]"] + label sibling
-    $('input[name="genre[]"]').each((_, el) => {
-      const id = $(el).attr('id') || '';
-      const val = $(el).val() || '';
-      const label = $(`label[for="${id}"]`).text().trim() ||
-                    $(el).next('label').text().trim() ||
-                    $(el).closest('li').text().trim();
-      if (!label) return;
-      const slug = label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-      if (seen.has(slug)) return;
+    $('a[href*="/komik?genre="]').each((_, el) => {
+      const href = $(el).attr('href') || '';
+      const m = href.match(/genre=([^&]+)/);
+      const slug = m ? decodeURIComponent(m[1]).trim().toLowerCase() : '';
+      const name = $(el).text().trim();
+      if (!slug || !name || seen.has(slug)) return;
       seen.add(slug);
-      genres.push({ name: label, slug, id: val });
+      genres.push({ name, slug });
     });
 
     genres.sort((a, b) => a.name.localeCompare(b.name, 'id'));
-    this._cachedGenres = genres;
-    this._cachedGenresExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
+    if (genres.length) {
+      this._cachedGenres = genres;
+      this._cachedGenresExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
+    }
     return genres;
   }
 
   async getByGenre(genre, page = 1, options = {}) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const cleanGenre = String(genre || '').trim().toLowerCase();
+    const cleanGenre = String(genre || '').split(',')[0].trim().toLowerCase();
     if (!cleanGenre) throw createBadRequest("Parameter 'genre' wajib diisi", 'INVALID_PARAMETER');
 
-    const order = this._resolveOrder(options.order || options.sort || 'update');
-    const genres = await this.getGenres();
+    const params = new URLSearchParams({ isNsfw: 'true', genre: cleanGenre });
+    const sort = this._resolveSort(options.sort || options.order);
+    if (sort) params.set('sort', sort);
+    if (options.status) params.set('status', String(options.status).toLowerCase());
+    if (options.type) params.set('type', String(options.type).toLowerCase());
+    if (pageNum > 1) params.set('page', String(pageNum));
 
-    const keys = cleanGenre.split(',').map((g) => g.trim()).filter(Boolean);
-    const found = keys.map((key) => {
-      const match = genres.find((g) => g.slug === key || g.name.toLowerCase() === key || g.id === key);
-      if (!match) throw createNotFound(`Genre '${key}' tidak ditemukan di Luvyaa`, 'NOT_FOUND');
-      return match;
-    });
-
-    // Selalu pakai /manga/?genre[]=ID agar order dan filter lain bisa diterapkan
-    const genreParams = found.map((g) => `genre%5B%5D=${g.id}`).join('&');
-    const status = options.status ? `&status=${encodeURIComponent(String(options.status).toLowerCase())}` : '';
-    const type = options.type ? `&type=${encodeURIComponent(String(options.type).toLowerCase())}` : '';
-    const url = `${this.baseUrl}/manga/?${genreParams}&order=${order}${status}${type}&page=${pageNum}`;
-
-    const html = await this._fetchHtml(url);
-    const $ = cheerio.load(html);
-    const data = this._parseCardList($);
-    const { maxPage, hasNextPage } = this._parsePagination($, pageNum);
+    const url = `${this.baseUrl}/komik?${params.toString()}`;
+    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
     return {
       source: this.name,
-      genre: found.map((g) => g.name).join(', '),
+      genre: cleanGenre,
       page: pageNum,
       maxPage,
       hasNextPage,
@@ -265,29 +262,31 @@ class LuvyaaSource extends BaseSource {
   }
 
   async getTypes() {
-    return ['manga', 'manhwa', 'manhua', 'pornhwa'];
+    return ['manga', 'manhwa', 'manhua'];
   }
 
   async getByType(type, page = 1, options = {}) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const cleanType = String(type || '').trim().toLowerCase();
     if (!cleanType) throw createBadRequest("Parameter 'type' wajib diisi", 'INVALID_PARAMETER');
-    const order = this._resolveOrder(options.order || options.sort || 'update');
-    const url = cleanType === 'pornhwa'
-      ? `${this.baseUrl}/manga/?genre%5B%5D=50&type=&order=${order}&page=${pageNum}`
-      : `${this.baseUrl}/manga/?type=${encodeURIComponent(cleanType)}&order=${order}&page=${pageNum}`;
+    const params = new URLSearchParams({ isNsfw: 'true', type: cleanType });
+    const sort = this._resolveSort(options.sort || options.order);
+    if (sort) params.set('sort', sort);
+    if (pageNum > 1) params.set('page', String(pageNum));
+
+    const url = `${this.baseUrl}/komik?${params.toString()}`;
     const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
     return { source: this.name, type: cleanType, page: pageNum, maxPage, hasNextPage, data };
   }
 
   async getDetails(slug) {
-    const cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '').split('/')[0];
+    const cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '').split('/').pop();
     if (!cleanSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
-    const url = `${this.baseUrl}/${cleanSlug}/`;
+    const url = `${this.baseUrl}/komik/${encodeURIComponent(cleanSlug)}`;
     let html;
     try {
-      html = await this._fetchHtml(url);
+      html = await getHtml(url, { headers: this._headers });
     } catch (err) {
       if (err.statusCode === 404) throw createNotFound(`Manga '${cleanSlug}' tidak ditemukan di Luvyaa`, 'NOT_FOUND');
       throw err;
@@ -295,80 +294,145 @@ class LuvyaaSource extends BaseSource {
 
     const $ = cheerio.load(html);
 
-    const title = $('h1.entry-title').text().trim() || cleanSlug;
-    const altTitle = $('span.alternative').text().trim() || null;
-    const cover = $('.thumb img, .kh-left img').first().attr('src') || null;
+    const title = $('h1').first().text().trim() || cleanSlug;
+    const altTitleEl = $('h1').first().next('p');
+    const altTitle = altTitleEl.text().replace(/\s+/g, ' ').trim() || null;
+    const cover = this._absUrl(
+      $('.ui-detail-poster img').first().attr('src') ||
+      $(`img[alt="${title}"]`).first().attr('src') ||
+      null
+    );
 
-    // Synopsis — join all paragraphs
-    const synParts = [];
-    $('.entry-content.entry-content-single p').each((_, el) => {
-      const t = $(el).text().trim();
-      if (t) synParts.push(t);
+    const synopsis = $('p.whitespace-pre-line').first().text().replace(/\s+/g, ' ').trim() ||
+      $('p')
+        .filter((_, el) => {
+          if (altTitleEl.length && el === altTitleEl[0]) return false;
+          const t = $(el).text().trim();
+          return t.length > 40 && !$(el).hasClass('hidden') && !t.startsWith('Baca Komik Manga');
+        })
+        .first()
+        .text()
+        .replace(/\s+/g, ' ')
+        .trim() || null;
+
+    let type = this._parseTypeFromText($('span[title]').first().attr('title'));
+    let status = null;
+    let author = null;
+    let artist = null;
+    let year = null;
+
+    $('dt').each((_, el) => {
+      const label = $(el).text().trim().toLowerCase();
+      const val = $(el).next('dd').text().replace(/\s+/g, ' ').trim();
+      if (!val || val === '-') return;
+      if (label === 'tipe' || label === 'type') type = this._parseTypeFromText(val) || val.toLowerCase();
+      else if (label === 'status') status = this._parseStatusFromText(val);
+      else if (label === 'penulis' || label === 'author') author = val;
+      else if (label === 'ilustrator' || label === 'artist') artist = val;
+      else if (label.includes('tahun') || label === 'released') {
+        const ym = val.match(/\d{4}/);
+        if (ym) year = ym[0];
+      }
     });
-    const synopsis = synParts.join(' ').trim() || null;
 
-    const status = $('.kh-status .status-text').text().trim().toLowerCase() || null;
-    const ratingRaw = $('meta[itemprop="ratingValue"]').attr('content') ||
-                      $('.kh-stat-item.rating-score span').first().text().trim();
-    const rating = ratingRaw && !isNaN(parseFloat(ratingRaw)) ? parseFloat(ratingRaw) : null;
+    if (!status) {
+      $('section span').each((_, el) => {
+        if (status) return;
+        const parsed = this._parseStatusFromText($(el).text().trim());
+        if (parsed) status = parsed;
+      });
+    }
 
-    // Meta fields — iterate .meta-item
-    let type = null, year = null, author = null, artist = null;
-    $('.meta-item').each((_, el) => {
-      const label = $(el).find('.meta-label').text().trim().toLowerCase();
-      const value = $(el).find('.meta-pill').first().text().trim();
-      if (!value) return;
-      if (label === 'type') type = value.toLowerCase();
-      else if (label === 'released') { const m = value.match(/\d{4}/); if (m) year = m[0]; }
-      else if (label === 'author') author = value;
-      else if (label === 'artist') artist = value;
-    });
-
-    // Genres
     const genres = [];
     const seenGenres = new Set();
-    $('.meta-tags.mgen a.meta-pill').each((_, el) => {
+    $('a[href^="/genre/"]').each((_, el) => {
       const name = $(el).text().trim();
       const href = $(el).attr('href') || '';
-      const match = href.match(/\/genres\/([^/]+)\/?$/);
-      const genreSlug = match ? match[1] : name.toLowerCase().replace(/\s+/g, '-');
-      if (!name || seenGenres.has(genreSlug)) return;
+      const genreSlug = href.replace(/^\/genre\/|\/+$/g, '').toLowerCase();
+      if (!name || !genreSlug || seenGenres.has(genreSlug)) return;
       seenGenres.add(genreSlug);
       genres.push({ name, slug: genreSlug });
     });
 
-    // Chapter list
+    // Chapters from a.ui-chapter-row (uses data-chapter-num to avoid mixing view count)
     const chapters = [];
-    $('#chapterlist ul li').each((_, el) => {
-      const a = $(el).find('a').first();
-      const href = a.attr('href') || '';
-      if (!href) return;
-      const chTitle = $(el).find('.chapternum').text().trim();
-      const date = $(el).find('.chapterdate').text().trim() || null;
-      // Extract chapter number from URL: ...chapter-{num}/
-      const numMatch = href.match(/chapter-([0-9.]+)\/?$/);
-      const chNum = numMatch ? numMatch[1] : null;
+    const seenCh = new Set();
+    $('a.ui-chapter-row').each((_, el) => {
+      const href = $(el).attr('href') || '';
+      const chId = $(el).attr('data-chapter-public-id') || href.replace(/^\/baca\/|\/+$/g, '');
+      if (!chId || seenCh.has(chId)) return;
+      seenCh.add(chId);
+
+      const rawNum = ($(el).attr('data-chapter-num') || '').trim();
+      const chTitleText = $(el).find('.chapter-title-wrap span').first().text().trim();
+      const chMatch = chTitleText.match(/Ch\.?\s*([0-9]+(?:\.[0-9]+)?)/i);
+      const chNum = rawNum || (chMatch ? chMatch[1] : chId);
+      const date = $(el).find('time').text().trim() || $(el).find('time').attr('title') || null;
+
       chapters.push({
-        chapter: chNum || chTitle,
-        title: chTitle || `Chapter ${chNum}`,
-        slug: href,
-        endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(href)}`,
+        chapter: chNum,
+        title: `Chapter ${chNum}`,
+        slug: chId,
+        endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(cleanSlug)}/${encodeURIComponent(chId)}`,
         date,
       });
     });
 
-    // Related series
+    // If chapter list is paginated ("Muat Chapter Berikutnya"), fetch remaining pages via API
+    if ($('#chapter-load-more-btn').length > 0) {
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+      const fmtDate = (iso) => {
+        if (!iso) return null;
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return null;
+        return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+      };
+      let chPage = 2;
+      let hasMore = true;
+      while (hasMore && chPage <= 20) {
+        try {
+          const chRes = await fetch(`${this.baseUrl}/api/v1/comics/${encodeURIComponent(cleanSlug)}/chapters?page=${chPage}`, {
+            headers: this._headers,
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!chRes.ok) break;
+          const chJson = await chRes.json().catch(() => null);
+          const items = chJson?.data?.items || [];
+          if (!items.length) break;
+          for (const item of items) {
+            const chId = item.publicId;
+            if (!chId || seenCh.has(chId)) continue;
+            seenCh.add(chId);
+            const chNum = item.chapterNumber != null
+              ? String(parseFloat(item.chapterNumber))
+              : chId;
+            chapters.push({
+              chapter: chNum,
+              title: `Chapter ${chNum}`,
+              slug: chId,
+              endpoint: `/api/sources/${this.name}/chapter/${encodeURIComponent(cleanSlug)}/${encodeURIComponent(chId)}`,
+              date: fmtDate(item.createdAt),
+            });
+          }
+          hasMore = Boolean(chJson?.data?.hasMore);
+          chPage += 1;
+        } catch (_) {
+          break;
+        }
+      }
+    }
+
+    // Related comics
     const related = [];
-    $('.bixbox.related-series-box .mr-related-card .bsx').each((_, el) => {
-      const a = $(el).find('a').first();
-      const href = a.attr('href') || '';
-      const relSlug = this._slugFromUrl(href);
-      if (!relSlug) return;
-      const relTitle = a.attr('title') || $(el).find('.tt').text().trim();
-      const relCover = $(el).find('img').first().attr('src') || null;
-      const typeClass = $(el).find('[class*="type "]').attr('class') || '';
-      const typeMatch = typeClass.match(/\btype\s+(\S+)/i);
-      const relType = typeMatch ? typeMatch[1].toLowerCase() : null;
+    const seenRel = new Set();
+    $('article.ui-card').each((_, el) => {
+      const relHref = $(el).find('a[href*="/komik/"]').first().attr('href') || '';
+      const relSlug = this._slugFromUrl(relHref);
+      if (!relSlug || relSlug === cleanSlug || seenRel.has(relSlug)) return;
+      seenRel.add(relSlug);
+      const relTitle = $(el).find('h3 a').first().text().trim();
+      const relCover = this._absUrl($(el).find('img').first().attr('src'));
+      const relType = this._parseTypeFromText($(el).find('span[title]').first().attr('title'));
       if (relTitle) related.push({ title: relTitle, slug: relSlug, cover: relCover, type: relType });
     });
 
@@ -380,10 +444,10 @@ class LuvyaaSource extends BaseSource {
       synopsis,
       status,
       type,
-      author: author || null,
-      artist: artist || null,
-      year: year || null,
-      rating,
+      author,
+      artist,
+      year,
+      rating: null,
       genres,
       totalChapters: chapters.length,
       chapters,
@@ -391,85 +455,68 @@ class LuvyaaSource extends BaseSource {
     };
   }
 
-  async getPages(slug, chapter, server = 1) {
-    const serverIdx = Math.max(0, (parseInt(server, 10) || 1) - 1);
+  async getPages(slug, chapter) {
     const rawSlug = String(slug || '').trim();
     if (!rawSlug) throw createBadRequest("Parameter 'slug' wajib diisi", 'INVALID_PARAMETER');
 
-    // slug can be full URL or manga-slug + chapter number
-    let chapterUrl;
-    if (rawSlug.startsWith('http')) {
-      chapterUrl = rawSlug;
-    } else {
-      let chNum = String(chapter || '').trim();
-      if (chNum.startsWith(`${rawSlug}-`)) {
-        chNum = chNum.substring(rawSlug.length + 1);
-      }
-      chNum = chNum.replace(/^chapter-?/i, '');
-      chapterUrl = `${this.baseUrl}/${rawSlug}-chapter-${chNum}/`;
+    const rawChapter = String(chapter || '').trim();
+    let chapterId = null;
+
+    if (rawSlug.startsWith('http') || rawSlug.startsWith('/baca/')) {
+      const m = rawSlug.match(/\/baca\/([^/?#]+)/);
+      chapterId = m ? m[1] : null;
+    } else if (rawChapter.startsWith('http') || rawChapter.startsWith('/baca/')) {
+      const m = rawChapter.match(/\/baca\/([^/?#]+)/);
+      chapterId = m ? m[1] : null;
+    } else if (rawChapter && !/^(?:chapter[-_\s]*)?[0-9]+(?:\.[0-9]+)?$/i.test(rawChapter)) {
+      chapterId = rawChapter;
+    } else if (rawChapter) {
+      const targetNum = parseFloat(rawChapter.replace(/^chapter-?/i, ''));
+      const details = await this.getDetails(rawSlug);
+      const match = (details.chapters || []).find((ch) => parseFloat(ch.chapter) === targetNum);
+      chapterId = match ? match.slug : null;
     }
 
-    let html;
-    try {
-      html = await this._fetchHtml(chapterUrl);
-    } catch (err) {
-      if (err.statusCode === 404) throw createNotFound(`Chapter tidak ditemukan di Luvyaa`, 'NOT_FOUND');
-      throw err;
+    if (!chapterId) {
+      throw createNotFound('Chapter tidak ditemukan di Luvyaa', 'NOT_FOUND');
     }
 
-    // Extract ts_reader.run({...}) JSON or decode #lv-rc[data-p][data-s]
-    const $ = cheerio.load(html);
-    let tsData = null;
+    const apiUrl = `${this.baseUrl}/api/v1/chapters/${encodeURIComponent(chapterId)}/images`;
+    const res = await fetch(apiUrl, {
+      headers: {
+        ...this._headers,
+        'x-view-ctx': '0',
+        Referer: `${this.baseUrl}/baca/${chapterId}`,
+      },
+      signal: AbortSignal.timeout(15000),
+    });
 
-    const match = html.match(/ts_reader\.run\s*\(\s*(\{[\s\S]*?\})\s*\)\s*;/);
-    if (match) {
-      try {
-        tsData = JSON.parse(match[1]);
-      } catch (err) {
-        throw createBadGateway(`Gagal memproses data gambar chapter dari Luvyaa: ${err.message}`, 'UPSTREAM_ERROR');
-      }
-    } else {
-      const lvEl = $('#lv-rc');
-      const p = lvEl.attr('data-p') || '';
-      const s = lvEl.attr('data-s') || '';
-      if (p && s) {
-        try {
-          const raw = Buffer.from(p.split('').reverse().join(''), 'base64').toString('binary');
-          const key = Buffer.from(s.split('').reverse().join(''), 'base64').toString('binary');
-          const bytes = Buffer.alloc(raw.length);
-          for (let i = 0; i < raw.length; i++) {
-            bytes[i] = raw.charCodeAt(i) ^ key.charCodeAt(i % key.length) ^ ((i * 31) & 255);
-          }
-          tsData = JSON.parse(bytes.toString('utf8'));
-        } catch (err) {
-          throw createBadGateway(`Gagal mendekode data gambar chapter dari Luvyaa: ${err.message}`, 'UPSTREAM_ERROR');
-        }
-      }
+    if (res.status === 404) {
+      throw createNotFound('Chapter tidak ditemukan di Luvyaa', 'NOT_FOUND');
+    }
+    if (!res.ok) {
+      throw createBadGateway(`Gagal mengambil gambar chapter dari Luvyaa (HTTP ${res.status})`, 'UPSTREAM_ERROR');
     }
 
-    if (!tsData) {
-      throw createBadGateway('Gagal menemukan data gambar chapter dari Luvyaa (ts_reader / #lv-rc not found)', 'UPSTREAM_ERROR');
+    const json = await res.json().catch(() => null);
+    const images = json?.data?.images || [];
+    if (!images.length) {
+      throw createBadGateway('Tidak ada gambar untuk chapter ini di Luvyaa', 'UPSTREAM_ERROR');
     }
 
-    const sources = tsData.sources || [];
-    if (sources.length === 0) throw createBadGateway('Tidak ada sumber gambar', 'UPSTREAM_ERROR');
+    const comicTitle = json?.data?.comic?.title || '';
+    const chNum = json?.data?.chapterNumber ?? '';
+    const pageTitle = comicTitle ? `${comicTitle} Chapter ${chNum}`.trim() : `Chapter ${chNum}`.trim();
 
-    const pickedServer = sources[Math.min(serverIdx, sources.length - 1)];
-    const images = pickedServer?.images || [];
-    if (images.length === 0) throw createBadGateway('Tidak ada gambar di server ini', 'UPSTREAM_ERROR');
-
-    const pages = images.map((imgUrl, index) => ({
-      page: index + 1,
-      url: imgUrl,
-      directUrl: imgUrl,
-      proxyUrl: `/api/proxy/image?url=${encodeURIComponent(imgUrl)}&referer=${encodeURIComponent(`${this.baseUrl}/`)}`,
-    }));
-
-    // Clean title from page <title>
-    const pageTitle = $('title').text()
-      .replace(/\s*[-–|]\s*Luvyaa.*$/i, '')
-      .replace(/\s*[-–|]\s*v6\..*/i, '')
-      .trim();
+    const pages = images.map((img, idx) => {
+      const imgUrl = this._absUrl(typeof img === 'string' ? img : img.url);
+      return {
+        page: img.pageNumber || idx + 1,
+        url: imgUrl,
+        directUrl: imgUrl,
+        proxyUrl: `/api/proxy/image?url=${encodeURIComponent(imgUrl)}&referer=${encodeURIComponent(`${this.baseUrl}/`)}`,
+      };
+    });
 
     return {
       source: this.name,

@@ -172,6 +172,43 @@ router.get('/sources/:source/rating', resolveSource, async (req, res, next) => {
 });
 
 /**
+ * GET /api/sources/:source/chapters?page=1
+ * Get manga list sorted by most chapters for a source.
+ */
+router.get('/sources/:source/chapters', resolveSource, async (req, res, next) => {
+  try {
+    if (typeof req.mangaSource.getChapters !== 'function') {
+      throw createNotFound(
+        `Sumber '${req.mangaSource.name}' tidak menyediakan endpoint /chapters`,
+        'NOT_FOUND'
+      );
+    }
+
+    const page = validatePageParam(req.query.page);
+    const result = await req.mangaSource.getChapters(page, req.query);
+    validatePageBounds(page, result);
+    const pagination =
+      result.pagination !== undefined
+        ? result.pagination
+        : formatPagination({
+            page,
+            maxPage: result.maxPage,
+            hasNextPage: result.hasNextPage,
+          });
+
+    res.json({
+      success: true,
+      source: result.source || req.mangaSource.name,
+      sort: result.sort || 'chapters',
+      data: result.data || [],
+      ...(isPaginationValid(pagination) ? { pagination } : {}),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * GET /api/sources/:source/az?page=1
  * Get alphabetical A-Z manga list for a source.
  * - Hwago: https://02.hwago.xyz/browse?sort=az
