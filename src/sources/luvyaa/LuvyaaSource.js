@@ -202,10 +202,35 @@ class LuvyaaSource extends BaseSource {
   async search(query, page = 1) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const q = String(query || '').trim();
-    const params = new URLSearchParams({ isNsfw: 'true', q });
-    if (pageNum > 1) params.set('page', String(pageNum));
-    const url = `${this.baseUrl}/komik?${params.toString()}`;
-    const { data, maxPage, hasNextPage } = await this._fetchListing(url, pageNum);
+    const params = new URLSearchParams({
+      search: q,
+      isNsfw: 'true',
+      page: String(pageNum),
+      limit: '24',
+    });
+    const apiUrl = `${this.baseUrl}/api/v1/comics?${params.toString()}`;
+    const res = await fetch(apiUrl, {
+      headers: this._headers,
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      throw createBadGateway(`Gagal mencari komik di Luvyaa (HTTP ${res.status})`, 'UPSTREAM_ERROR');
+    }
+    const json = await res.json().catch(() => null);
+    const items = json?.data || [];
+    const data = items.map((item) => ({
+      title: item.title || item.publicId,
+      slug: item.publicId,
+      cover: this._absUrl(item.coverPath),
+      type: item.type ? String(item.type).toLowerCase() : null,
+      status: item.status ? String(item.status).toLowerCase() : null,
+      latestChapter: item.latestChapter?.chapterNumber != null
+        ? String(parseFloat(item.latestChapter.chapterNumber))
+        : null,
+    }));
+    const totalPages = json?.pagination?.totalPages ?? null;
+    const maxPage = totalPages && totalPages > pageNum ? totalPages : null;
+    const hasNextPage = totalPages ? pageNum < totalPages : false;
     return { source: this.name, query: q, page: pageNum, maxPage, hasNextPage, data };
   }
 
