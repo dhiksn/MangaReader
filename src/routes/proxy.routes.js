@@ -1,6 +1,7 @@
 const express = require('express');
 const { validateTargetUrl } = require('../middlewares/security');
 const { createNotFound, createBadGateway } = require('../utils/errors');
+const { parseScrambleParam, descrambleLuvyaaImage } = require('../utils/luvyaaDescramble');
 
 const router = express.Router();
 
@@ -216,7 +217,26 @@ router.get('/image', async (req, res, next) => {
     }
 
     const contentType = upstreamRes.headers.get('content-type') || 'image/webp';
-    res.setHeader('Content-Type', contentType);
+    const arrayBuffer = await upstreamRes.arrayBuffer();
+    let outputBuffer = Buffer.from(arrayBuffer);
+    let outputContentType = contentType;
+
+    // Auto-descramble Luvyaa scrambled chapter images (?sc=v2_... or ?sc=v1_...)
+    const scParam = targetUrl.searchParams.get('sc');
+    if (scParam && targetUrl.hostname.includes('luvyaa')) {
+      const scramble = parseScrambleParam(scParam);
+      if (scramble) {
+        try {
+          const descrambled = await descrambleLuvyaaImage(outputBuffer, scramble);
+          outputBuffer = descrambled.buffer;
+          outputContentType = descrambled.contentType;
+        } catch (err) {
+          console.error('[proxy/image] Luvyaa descramble failed:', err.message);
+        }
+      }
+    }
+
+    res.setHeader('Content-Type', outputContentType);
 
     // If still blocked, do not let browser cache the error!
     if (upstreamRes.url && upstreamRes.url.includes('baca-image')) {
@@ -225,8 +245,7 @@ router.get('/image', async (req, res, next) => {
       res.setHeader('Cache-Control', 'public, max-age=86400');
     }
 
-    const arrayBuffer = await upstreamRes.arrayBuffer();
-    res.send(Buffer.from(arrayBuffer));
+    res.send(outputBuffer);
   } catch (err) {
     next(err);
   }
