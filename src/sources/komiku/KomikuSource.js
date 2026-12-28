@@ -11,7 +11,7 @@ class KomikuSource extends BaseSource {
   constructor() {
     super('komiku', 'Komiku');
     this.baseUrl = BASE;
-    this.icon    = 'https://image.komiku.to/pub/site/0/01MAKA5Z3YR350M5WJPCGB2FQB/original.png';
+    this.icon    = 'https://thumbnail.komiku.to/pub/site/0/01MAKA5PZN2AVXN6883K4DMQ35/w183.webp?w=96';
 
     this._cachedGenres          = null;
     this._cachedGenresExpiresAt = 0;
