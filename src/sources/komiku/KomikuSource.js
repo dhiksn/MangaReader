@@ -150,12 +150,16 @@ class KomikuSource extends BaseSource {
 
   async getList(page = 1, options = {}) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const searchQuery = options.q || options.query;
+    if (searchQuery && String(searchQuery).trim()) {
+      return this.search(searchQuery, pageNum);
+    }
+
     const sort    = this._resolveSort(options.sort || options.order || 'latest');
     const params  = { page: pageNum, sort };
 
     if (options.type)   params.type   = String(options.type).toLowerCase();
     if (options.status) params.status = String(options.status).toLowerCase();
-    if (options.q || options.query) params.query = options.q || options.query;
     if (options.genre) {
       const ids = await this._resolveGenreIds(
         Array.isArray(options.genre) ? options.genre : String(options.genre).split(',').map(g => g.trim()).filter(Boolean)
@@ -171,8 +175,27 @@ class KomikuSource extends BaseSource {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const q = String(query || '').trim();
     if (!q) throw createBadRequest("Parameter 'q' wajib diisi", 'INVALID_PARAMETER');
-    const { data, hasNextPage, maxPage } = await this._fetchList({ page: pageNum, sort: 'popular', query: q });
-    return { source: this.name, query: q, page: pageNum, maxPage, hasNextPage, data };
+    if (q.length < 2) throw createBadRequest('Ketik minimal 2 karakter', 'INVALID_PARAMETER');
+
+    const url = new URL(`${API}/search`);
+    url.searchParams.set('q', q);
+    url.searchParams.set('page', pageNum);
+
+    const json = await getJson(url.toString(), { headers: this._headers });
+    const items = json?.items || [];
+    const total = json?.total || 0;
+    const perPage = json?.per_page || PER_PAGE;
+    const maxPage = total > 0 ? Math.ceil(total / perPage) : 1;
+    const hasNextPage = pageNum < maxPage;
+
+    return {
+      source: this.name,
+      query: q,
+      page: pageNum,
+      maxPage,
+      hasNextPage,
+      data: items.map(m => this._mapListItem(m)),
+    };
   }
 
   async getGenres() {

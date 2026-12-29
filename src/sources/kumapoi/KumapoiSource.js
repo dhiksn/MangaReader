@@ -12,7 +12,7 @@ class KumapoiSource extends BaseSource {
   constructor() {
     super('kumapoi', 'Kumapoi');
     this.baseUrl = BASE;
-    this.icon    = `${BASE}/favicon.ico`;
+    this.icon    = `https://kumapoi.cc/uploads/branding/favicon-1796631158148-34d3388de543.png`;
 
     this._cachedGenres          = null;
     this._cachedGenresExpiresAt = 0;
