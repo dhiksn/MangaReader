@@ -18,7 +18,7 @@ class SoftkomikSource extends BaseSource {
       cdn2: 'https://psy1.komik.im',
       cdn3: 'https://image.komik.im/softkomik',
     };
-    this.encryptionKey = 'nYTInq9MwR4pWa8yeXtu/2iO3t9nGP65WHpWEvqpEdU=';
+    this.encryptionKey = 'fc1b6e9e50beca1438684e0cbdbe6f4bc276bbd428b17ff065900b8994c66e7d';
     this.imageToken = 'T4Kmwztku';
 
     // Session cache for authenticated requests
@@ -832,7 +832,13 @@ class SoftkomikSource extends BaseSource {
       year: data.tahun,
       status: this._normalizeStatus(data.status),
       type: data.type,
-      genres: data.Genre || [],
+      genres: (data.Genre || []).map((g) => {
+        const name = typeof g === 'string' ? g.trim() : String(g?.name || g?.label || '').trim();
+        const slug = typeof g === 'object' && g?.slug
+          ? String(g.slug).trim().toLowerCase()
+          : name.toLowerCase().replace(/\s+/g, '-');
+        return { name, slug };
+      }).filter((g) => g.name),
       rating: data.rating ? Math.round(data.rating.value * 100) / 100 : null,
       totalChapters: chapters.length,
       chapters,
