@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const BaseSource = require('../BaseSource');
 const { getHtml, getJson, fetchWithHeaders } = require('../../utils/httpClient');
 const { decryptCryptoJS } = require('../../utils/crypto');
@@ -18,7 +19,7 @@ class SoftkomikSource extends BaseSource {
       cdn2: 'https://psy1.komik.im',
       cdn3: 'https://image.komik.im/softkomik',
     };
-    this.encryptionKey = 'fc1b6e9e50beca1438684e0cbdbe6f4bc276bbd428b17ff065900b8994c66e7d';
+    this.encryptionKey = 'fc6574bd79486853ccd2ef42576fe4bdaab095a490a5675bf1efa902a18007ee';
     this.imageToken = 'T4Kmwztku';
 
     // Session cache for authenticated requests
@@ -54,10 +55,24 @@ class SoftkomikSource extends BaseSource {
 
   /**
    * Helper to decrypt _stk payload if present in pageProps.
+   * Supports the new AES-256-GCM format (SHA-256 key, 12-byte IV, 16-byte tag)
+   * as well as the legacy CryptoJS AES Salted__ format.
    */
   _decryptPayload(stk) {
     if (!stk) return null;
     try {
+      const buf = Buffer.from(stk, 'base64');
+      // New format: AES-256-GCM (does not start with "Salted__")
+      if (buf.subarray(0, 8).toString('utf8') !== 'Salted__' && buf.length >= 29) {
+        const key = crypto.createHash('sha256').update(this.encryptionKey, 'utf8').digest();
+        const iv = buf.subarray(0, 12);
+        const tag = buf.subarray(buf.length - 16);
+        const ciphertext = buf.subarray(12, buf.length - 16);
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+        decipher.setAuthTag(tag);
+        const decryptedStr = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+        return JSON.parse(decryptedStr);
+      }
       const decryptedStr = decryptCryptoJS(stk, this.encryptionKey);
       return JSON.parse(decryptedStr);
     } catch (err) {
