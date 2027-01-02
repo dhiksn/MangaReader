@@ -4,7 +4,7 @@ const { getHtml, getJson, fetchWithHeaders } = require('../../utils/httpClient')
 const { decryptCryptoJS } = require('../../utils/crypto');
 const { formatRelativeTime } = require('../../utils/date');
 const { formatPagination } = require('../../utils/responseHelper');
-const { createNotFound } = require('../../utils/errors');
+const { createNotFound, createBadGateway } = require('../../utils/errors');
 
 class SoftkomikSource extends BaseSource {
   constructor() {
@@ -19,7 +19,7 @@ class SoftkomikSource extends BaseSource {
       cdn2: 'https://psy1.komik.im',
       cdn3: 'https://image.komik.im/softkomik',
     };
-    this.encryptionKey = 'fc6574bd79486853ccd2ef42576fe4bdaab095a490a5675bf1efa902a18007ee';
+    this.encryptionKey = '3fb17a22f90642404340eb23cad5b4c221734d95c22b8de084fb1cf6b72d2409';
     this.imageToken = 'T4Kmwztku';
 
     // Session cache for authenticated requests
@@ -79,6 +79,44 @@ class SoftkomikSource extends BaseSource {
       console.error('[Softkomik] Decryption error:', err.message);
       return null;
     }
+  }
+
+  /**
+   * Auto-extract the rotated AES-GCM key from the page's Next.js JS chunk.
+   */
+  async _refreshEncryptionKey(html) {
+    const jsChunks = [...new Set(html.match(/\/_next\/static\/chunks\/pages\/[^"'\s]+\.js/g) || [])];
+    const targetChunks = jsChunks.filter((c) => /title_slug|chapter/i.test(c));
+    const orderedChunks = targetChunks.length ? targetChunks : jsChunks;
+
+    for (const chunk of orderedChunks) {
+      try {
+        const js = await getHtml(`${this.baseUrl}${chunk}`, {
+          headers: { Referer: `${this.baseUrl}/` },
+        });
+        const m = js.match(/AES-GCM[\s\S]{0,250}?"([0-9a-f]{64})"/i)
+               || js.match(/crypto\.subtle\.digest\("SHA-256"[\s\S]{0,400}?"([0-9a-f]{64})"/i);
+        if (m && m[1]) {
+          this.encryptionKey = m[1];
+          console.log('[Softkomik] Auto-updated encryption key from', chunk);
+          return m[1];
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /**
+   * Decrypt _stk payload, automatically refreshing the key from JS chunks on failure.
+   */
+  async _decryptPayloadWithRefresh(stk, html) {
+    if (!stk) return null;
+    const firstTry = this._decryptPayload(stk);
+    if (firstTry) return firstTry;
+
+    const refreshedKey = await this._refreshEncryptionKey(html);
+    if (!refreshedKey) return null;
+    return this._decryptPayload(stk);
   }
 
   /**
@@ -799,7 +837,7 @@ class SoftkomikSource extends BaseSource {
     const nextData = this._extractNextData(html);
     const pageProps = nextData?.props?.pageProps;
     const stk = pageProps?._stk;
-    const decrypted = this._decryptPayload(stk);
+    const decrypted = await this._decryptPayloadWithRefresh(stk, html);
 
     const data = decrypted?.data || pageProps?.data || {};
     const chapterData = decrypted?.chapterData || {};
@@ -984,7 +1022,7 @@ class SoftkomikSource extends BaseSource {
 
     const pageProps = nextData?.props?.pageProps;
     const stk = pageProps?._stk;
-    const decrypted = this._decryptPayload(stk);
+    const decrypted = await this._decryptPayloadWithRefresh(stk, html);
 
     const imgList =
       decrypted?.imgList ||
